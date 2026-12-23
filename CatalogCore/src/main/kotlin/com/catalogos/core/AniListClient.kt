@@ -1,5 +1,6 @@
 package com.catalogos.core
 
+import android.util.Log
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.lagradost.cloudstream3.TvType
@@ -344,9 +345,13 @@ class AniListClient(
                 ),
                 requestBody = body
             )
-            if (response.code !in 200..299) return null
+            if (response.code !in 200..299) {
+                Log.w(BaseCatalogProvider.TAG, "AniList HTTP ${response.code}: ${response.text.take(200)}")
+                return null
+            }
             mapper.readTree(response.text)
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            Log.e(BaseCatalogProvider.TAG, "AniList postGraphQL error: ${e.javaClass.simpleName}: ${e.message}", e)
             null
         }
     }

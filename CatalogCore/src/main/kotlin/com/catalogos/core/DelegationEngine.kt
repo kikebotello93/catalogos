@@ -1,5 +1,6 @@
 package com.catalogos.core
 
+import android.util.Log
 import com.lagradost.cloudstream3.AnimeLoadResponse
 import com.lagradost.cloudstream3.AnimeSearchResponse
 import com.lagradost.cloudstream3.DubStatus
@@ -18,6 +19,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Motor de delegación de búsqueda y reproducción.
@@ -31,18 +33,37 @@ class DelegationEngine(
 ) {
     /**
      * Busca en paralelo en los proveedores permitidos usando los títulos del ítem
-     * (romaji, inglés, japonés en Anime; localizado/original/inglés en TMDB).
+     * (romaji, inglés, sinónimos y japonés en Anime; localizado/original/inglés en TMDB).
      */
     suspend fun findMatchingSources(detail: CatalogDetail): List<DelegatedSource> {
-        val cacheKey = "delegated:${detail.id}"
-        cache.get<List<DelegatedSource>>(cacheKey)?.let { return it }
-
         val allowedProviders = classifier.getAllowedProviders()
             .filterNot { classifier.isSelfOrCatalogProvider(it) }
-        if (allowedProviders.isEmpty()) return emptyList()
 
-        val queries = TitleMatcher.buildSearchQueries(detail, maxQueries = 3)
+        Log.d(
+            TAG,
+            "findMatchingSources(id=${detail.id}, title=\"${detail.title}\", year=${detail.year}): " +
+                "${allowedProviders.size} proveedores permitidos -> ${allowedProviders.joinToString { it.name }}"
+        )
+
+        if (allowedProviders.isEmpty()) {
+            Log.w(TAG, "Sin proveedores permitidos para \"${detail.title}\". Revisa Ajustes -> Fuentes permitidas.")
+            return emptyList()
+        }
+
+        val providersHash = allowedProviders
+            .map { ProviderClassifier.providerKey(it) }
+            .sorted()
+            .joinToString(",")
+            .hashCode()
+        val cacheKey = "delegated:${detail.id}:$providersHash"
+        cache.get<List<DelegatedSource>>(cacheKey)?.let { cached ->
+            Log.d(TAG, "Caché hit de coincidencias para id=${detail.id}: ${cached.size} fuentes")
+            return cached
+        }
+
+        val queries = TitleMatcher.buildSearchQueries(detail, maxQueries = MAX_SEARCH_QUERIES)
         val targets = TitleMatcher.buildTargetTitles(detail)
+        Log.d(TAG, "Queries para id=${detail.id}: $queries | Targets: $targets")
         if (queries.isEmpty() || targets.isEmpty()) return emptyList()
 
         val matches = coroutineScope {
@@ -53,6 +74,12 @@ class DelegationEngine(
             }.awaitAll()
         }.filterNotNull()
             .sortedByDescending { it.score }
+
+        Log.d(
+            TAG,
+            "Resultado final de búsqueda id=${detail.id}: ${matches.size} coincidencias -> " +
+                matches.joinToString { "${it.apiName}='${it.title}'(${"%.2f".format(it.score)})" }
+        )
 
         if (matches.isNotEmpty()) {
             cache.put(cacheKey, matches, MATCH_CACHE_TTL_MS)
@@ -77,14 +104,29 @@ class DelegationEngine(
         val allowedByName = eligibleProviders
             .associateBy { ProviderClassifier.normalizeKey(it.name) }
 
+        Log.d(
+            TAG,
+            "delegateLoadLinks(item=${payload.itemId}, isMovie=${payload.isMovie}, S${payload.season}E${payload.episode}): " +
+                "fuentes en payload=${payload.sources.size}, proveedores permitidos=${eligibleProviders.size}"
+        )
+
         val sourcesToTry = payload.sources.mapNotNull { source ->
             val api = allowedByKey[source.providerKey]
                 ?: allowedByName[ProviderClassifier.normalizeKey(source.apiName)]
-                ?: return@mapNotNull null
+            if (api == null) {
+                Log.w(TAG, "Fuente descartada en reproducción: \"${source.apiName}\" ya no está permitida o no está instalada.")
+                return@mapNotNull null
+            }
             api to source
         }
 
-        if (sourcesToTry.isEmpty()) return false
+        if (sourcesToTry.isEmpty()) {
+            Log.w(TAG, "No quedan fuentes delegadas válidas para reproducir item=${payload.itemId}.")
+            return false
+        }
+
+        val totalLinks = AtomicInteger(0)
+        val totalSubs = AtomicInteger(0)
 
         val results = coroutineScope {
             sourcesToTry.map { (provider, source) ->
@@ -94,14 +136,25 @@ class DelegationEngine(
                         source = source,
                         payload = payload,
                         isCasting = isCasting,
-                        subtitleCallback = subtitleCallback,
-                        callback = callback
+                        subtitleCallback = { sub ->
+                            totalSubs.incrementAndGet()
+                            subtitleCallback(sub)
+                        },
+                        callback = { link ->
+                            totalLinks.incrementAndGet()
+                            callback(link)
+                        }
                     )
                 }
             }.awaitAll()
         }
 
-        return results.any { it }
+        val success = results.any { it } || totalLinks.get() > 0
+        Log.d(
+            TAG,
+            "delegateLoadLinks FIN item=${payload.itemId}: enlaces=${totalLinks.get()}, subs=${totalSubs.get()}, success=$success"
+        )
+        return success
     }
 
     private suspend fun searchSingleProvider(
@@ -114,18 +167,38 @@ class DelegationEngine(
         var bestScore = 0.0
 
         for (query in queries) {
+            var timedOut = false
             val responses = try {
-                withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
+                val res = withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
                     provider.search(query)
                 }
+                if (res == null) {
+                    timedOut = true
+                }
+                res
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                Log.e(TAG, "[${provider.name}] Excepción en search(\"$query\"): ${e.javaClass.simpleName}: ${e.message}", e)
                 null
-            } ?: continue
+            }
+
+            if (timedOut) {
+                Log.w(TAG, "[${provider.name}] Timeout (${SEARCH_TIMEOUT_MS}ms) en search(\"$query\")")
+                continue
+            }
+            if (responses.isNullOrEmpty()) {
+                Log.d(TAG, "[${provider.name}] search(\"$query\") devolvió 0 resultados")
+                continue
+            }
+
+            Log.d(TAG, "[${provider.name}] search(\"$query\") devolvió ${responses.size} candidatos")
 
             for (resp in responses) {
-                if (resp.url.isBlank()) continue
+                if (resp.url.isBlank()) {
+                    Log.d(TAG, "[${provider.name}] Candidato descartado por URL vacía: \"${resp.name}\"")
+                    continue
+                }
                 val candidateYear = extractYearFromResponse(resp)
                 val score = TitleMatcher.scoreMatch(
                     targetTitles = targets,
@@ -133,22 +206,39 @@ class DelegationEngine(
                     targetYear = detail.year,
                     candidateYear = candidateYear
                 )
-                // Ligera preferencia por coincidencia película vs serie.
-                val typeBonus = if (isTypeCompatible(detail, resp)) 0.04 else -0.05
+                val typeBonus = if (isTypeCompatible(detail, resp)) 0.04 else -0.04
                 val total = (score + typeBonus).coerceIn(0.0, 1.0)
+                Log.d(
+                    TAG,
+                    "[${provider.name}] Candidato=\"${resp.name}\" (año=$candidateYear, tipo=${resp.type}) " +
+                        "score=${"%.2f".format(score)} bonus=${"%.2f".format(typeBonus)} total=${"%.2f".format(total)}"
+                )
                 if (total > bestScore) {
                     bestScore = total
                     bestResult = resp
                 }
             }
 
-            // Si ya encontramos una coincidencia excelente, no gastamos más llamadas.
-            if (bestScore >= EARLY_STOP_SCORE) break
+            if (bestScore >= EARLY_STOP_SCORE) {
+                Log.d(TAG, "[${provider.name}] Parada temprana por score alto (${"%.2f".format(bestScore)})")
+                break
+            }
         }
 
-        val winner = bestResult ?: return null
-        if (bestScore < MIN_MATCH_SCORE) return null
+        val winner = bestResult ?: run {
+            Log.d(TAG, "[${provider.name}] Sin candidatos válidos para \"${detail.title}\"")
+            return null
+        }
+        if (bestScore < MIN_MATCH_SCORE) {
+            Log.d(
+                TAG,
+                "[${provider.name}] Mejor candidato descartado por bajo score: \"${winner.name}\" " +
+                    "(${"%.2f".format(bestScore)} < $MIN_MATCH_SCORE)"
+            )
+            return null
+        }
 
+        Log.d(TAG, "[${provider.name}] Coincidencia aceptada: \"${winner.name}\" (${"%.2f".format(bestScore)}) -> ${winner.url}")
         return DelegatedSource(
             apiName = provider.name,
             providerKey = ProviderClassifier.providerKey(provider),
@@ -166,29 +256,68 @@ class DelegationEngine(
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val loaded = loadCachedResponse(provider, source.url) ?: return false
+        val loaded = loadCachedResponse(provider, source.url) ?: run {
+            Log.w(TAG, "[${provider.name}] provider.load(\"${source.url}\") devolvió null")
+            return false
+        }
+
+        Log.d(TAG, "[${provider.name}] provider.load OK -> tipo=${loaded.javaClass.simpleName}, título=\"${loaded.name}\"")
 
         val dataUrl = when {
-            payload.isMovie && loaded is MovieLoadResponse -> loaded.dataUrl
-            loaded is TvSeriesLoadResponse -> pickEpisode(loaded.episodes, payload.season, payload.episode)?.data
-            loaded is AnimeLoadResponse -> pickAnimeEpisode(loaded.episodes, payload.season, payload.episode)?.data
-            loaded is MovieLoadResponse -> loaded.dataUrl
-            else -> null
-        } ?: return false
+            payload.isMovie && loaded is MovieLoadResponse -> {
+                Log.d(TAG, "[${provider.name}] Película seleccionada: dataUrlLen=${loaded.dataUrl.length}")
+                loaded.dataUrl
+            }
+            loaded is TvSeriesLoadResponse -> {
+                Log.d(TAG, "[${provider.name}] Serie con ${loaded.episodes.size} episodios")
+                pickEpisode(provider.name, loaded.episodes, payload.season, payload.episode)?.data
+            }
+            loaded is AnimeLoadResponse -> {
+                val summary = loaded.episodes.entries.joinToString { "${it.key}=${it.value.size}" }
+                Log.d(TAG, "[${provider.name}] Anime con episodios por DubStatus: {$summary}")
+                pickAnimeEpisode(provider.name, loaded.episodes, payload.season, payload.episode)?.data
+            }
+            loaded is MovieLoadResponse -> {
+                Log.d(TAG, "[${provider.name}] Fallback MovieLoadResponse usado para dataUrlLen=${loaded.dataUrl.length}")
+                loaded.dataUrl
+            }
+            else -> {
+                Log.w(TAG, "[${provider.name}] Tipo LoadResponse no soportado: ${loaded.javaClass.name}")
+                null
+            }
+        } ?: run {
+            Log.w(TAG, "[${provider.name}] No se encontró episodio S${payload.season}E${payload.episode}")
+            return false
+        }
 
+        val providerLinks = AtomicInteger(0)
+        val providerSubs = AtomicInteger(0)
         return try {
-            withTimeoutOrNull(LOAD_LINKS_TIMEOUT_MS) {
+            val returned = withTimeoutOrNull(LOAD_LINKS_TIMEOUT_MS) {
                 provider.loadLinks(
                     data = dataUrl,
                     isCasting = isCasting,
-                    subtitleCallback = subtitleCallback,
-                    callback = callback
+                    subtitleCallback = { sub ->
+                        providerSubs.incrementAndGet()
+                        subtitleCallback(sub)
+                    },
+                    callback = { link ->
+                        providerLinks.incrementAndGet()
+                        callback(link)
+                    }
                 )
-            } ?: false
+            }
+            if (returned == null) {
+                Log.w(TAG, "[${provider.name}] Timeout (${LOAD_LINKS_TIMEOUT_MS}ms) en loadLinks (enlaces emitidos antes del timeout=${providerLinks.get()})")
+            } else {
+                Log.d(TAG, "[${provider.name}] loadLinks terminó: returned=$returned, enlaces=${providerLinks.get()}, subs=${providerSubs.get()}")
+            }
+            (returned == true) || providerLinks.get() > 0
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Throwable) {
-            false
+        } catch (e: Throwable) {
+            Log.e(TAG, "[${provider.name}] Excepción en loadLinks: ${e.javaClass.simpleName}: ${e.message}", e)
+            providerLinks.get() > 0
         }
     }
 
@@ -196,35 +325,62 @@ class DelegationEngine(
         val key = "provider_load:${ProviderClassifier.providerKey(provider)}:$url"
         return cache.getOrLoad(key, LOAD_CACHE_TTL_MS) {
             try {
-                withTimeoutOrNull(LOAD_TIMEOUT_MS) {
+                val res = withTimeoutOrNull(LOAD_TIMEOUT_MS) {
                     provider.load(url)
                 }
+                if (res == null) {
+                    Log.w(TAG, "[${provider.name}] load(\"$url\") devolvió null o timeout (${LOAD_TIMEOUT_MS}ms)")
+                }
+                res
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                Log.e(TAG, "[${provider.name}] Excepción en load(\"$url\"): ${e.javaClass.simpleName}: ${e.message}", e)
                 null
             }
         }
     }
 
     private fun pickAnimeEpisode(
+        providerName: String,
         episodesByDub: Map<DubStatus, List<Episode>>,
         season: Int,
         episode: Int
     ): Episode? {
+        if (episodesByDub.isEmpty()) return null
         val preferredOrder = listOf(DubStatus.Subbed, DubStatus.None, DubStatus.Dubbed)
         for (status in preferredOrder) {
             val list = episodesByDub[status] ?: continue
-            pickEpisode(list, season, episode)?.let { return it }
+            pickEpisode("$providerName/$status", list, season, episode)?.let { return it }
         }
-        return episodesByDub.values.firstOrNull()?.let { pickEpisode(it, season, episode) }
+        // Respaldo para cualquier otro estado de audio presente en el mapa.
+        for ((status, list) in episodesByDub) {
+            if (status in preferredOrder) continue
+            pickEpisode("$providerName/$status", list, season, episode)?.let { return it }
+        }
+        return null
     }
 
-    private fun pickEpisode(episodes: List<Episode>, season: Int, episode: Int): Episode? {
+    private fun pickEpisode(label: String, episodes: List<Episode>, season: Int, episode: Int): Episode? {
         if (episodes.isEmpty()) return null
-        return episodes.firstOrNull { (it.season ?: 1) == season && it.episode == episode }
-            ?: episodes.firstOrNull { it.episode == episode }
-            ?: if (episode in 1..episodes.size) episodes[episode - 1] else null
+
+        episodes.firstOrNull { (it.season ?: 1) == season && it.episode == episode }?.let {
+            Log.d(TAG, "[$label] Episodio elegido (season+episode exacto): S${it.season ?: 1}E${it.episode} \"${it.name}\"")
+            return it
+        }
+        episodes.firstOrNull { it.episode == episode }?.let {
+            Log.d(TAG, "[$label] Episodio elegido (número exacto): S${it.season ?: 1}E${it.episode} \"${it.name}\"")
+            return it
+        }
+        // Ordenado ascendentemente por índice 1-based como último recurso cuando el scraper no asigna números.
+        val sorted = episodes.sortedBy { it.episode ?: Int.MAX_VALUE }
+        if (episode in 1..sorted.size) {
+            val chosen = sorted[episode - 1]
+            Log.d(TAG, "[$label] Episodio elegido (índice posicional #$episode/${sorted.size}): \"${chosen.name}\"")
+            return chosen
+        }
+        Log.w(TAG, "[$label] Sin coincidencia para S${season}E$episode (disponibles: ${episodes.size})")
+        return null
     }
 
     private fun extractYearFromResponse(resp: SearchResponse): Int? {
@@ -242,10 +398,12 @@ class DelegationEngine(
     }
 
     companion object {
-        private const val SEARCH_TIMEOUT_MS = 7_500L
-        private const val LOAD_TIMEOUT_MS = 10_000L
-        private const val LOAD_LINKS_TIMEOUT_MS = 15_000L
-        private const val MIN_MATCH_SCORE = 0.56
+        private const val TAG = BaseCatalogProvider.TAG
+        private const val MAX_SEARCH_QUERIES = 5
+        private const val SEARCH_TIMEOUT_MS = 14_000L
+        private const val LOAD_TIMEOUT_MS = 15_000L
+        private const val LOAD_LINKS_TIMEOUT_MS = 20_000L
+        private const val MIN_MATCH_SCORE = 0.50
         private const val EARLY_STOP_SCORE = 0.92
         private const val MATCH_CACHE_TTL_MS = 10L * 60L * 1000L
         private const val LOAD_CACHE_TTL_MS = 10L * 60L * 1000L

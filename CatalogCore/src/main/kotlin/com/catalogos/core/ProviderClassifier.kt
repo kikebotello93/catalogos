@@ -1,5 +1,6 @@
 package com.catalogos.core
 
+import android.util.Log
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.ProviderType
@@ -44,9 +45,19 @@ class ProviderClassifier(
         val snapshot = safeAllProvidersSnapshot()
         val aliases = normalizeAliases(storage.getCustomAliases(profile.defaultAliases))
 
-        val externalProviders = snapshot.filter { api -> !isSelfOrCatalogProvider(api) }
+        val externalProviders = snapshot.filter { api ->
+            val excludedReason = catalogExclusionReason(api)
+            if (excludedReason != null) {
+                Log.d(TAG, "[${profile.catalogId}] Proveedor excluido: \"${api.name}\" (razón=$excludedReason, type=${api.providerType}, url=${api.mainUrl})")
+                false
+            } else {
+                true
+            }
+        }
             .distinctBy { providerKey(it) }
             .sortedBy { it.name.lowercase(Locale.ROOT) }
+
+        Log.d(TAG, "[${profile.catalogId}] APIHolder.allProviders=${snapshot.size}, externos=${externalProviders.size}")
 
         val firstRun = !storage.isInitialized()
         if (firstRun && externalProviders.isNotEmpty()) {
@@ -62,7 +73,7 @@ class ProviderClassifier(
         val allowedSet = storage.getAllowedProviderKeys()
         val deniedSet = storage.getDeniedProviderKeys()
 
-        return externalProviders.map { api ->
+        val classified = externalProviders.map { api ->
             val key = providerKey(api)
             val defaultReason = evaluateDefaultMatch(api, aliases)
             val matchedByDefault = defaultReason != MatchReason.NONE
@@ -82,6 +93,12 @@ class ProviderClassifier(
                 effectiveReason = effectiveReason
             )
         }
+
+        val allowedNames = classified.filter { it.allowed }.joinToString {
+            "${it.provider.name}(${it.effectiveReason})"
+        }
+        Log.d(TAG, "[${profile.catalogId}] Proveedores permitidos (${classified.count { it.allowed }}/${classified.size}): $allowedNames")
+        return classified
     }
 
     /**
@@ -145,14 +162,19 @@ class ProviderClassifier(
     }
 
     internal fun isSelfOrCatalogProvider(api: MainAPI): Boolean {
-        if (api.name.equals(profile.displayName, ignoreCase = true)) return true
-        if (api.javaClass.name.startsWith(CATALOG_PACKAGE_PREFIX)) return true
-        if (api.providerType == ProviderType.MetaProvider) return true
-        if (api is BaseCatalogProvider) return true
+        return catalogExclusionReason(api) != null
+    }
+
+    private fun catalogExclusionReason(api: MainAPI): String? {
+        if (api.name.equals(profile.displayName, ignoreCase = true)) return "self_name"
+        if (api.javaClass.name.startsWith(CATALOG_PACKAGE_PREFIX)) return "catalog_package"
+        if (api.providerType == ProviderType.MetaProvider) return "meta_provider"
+        if (api is BaseCatalogProvider) return "base_catalog_instance"
         val lowerUrl = api.mainUrl.lowercase(Locale.ROOT)
-        if (lowerUrl.startsWith(LEGACY_CATALOG_URL_SCHEME)) return true
-        if (CATALOG_DOMAINS.any { domain -> lowerUrl.contains(domain) }) return true
-        return false
+        if (lowerUrl.startsWith(LEGACY_CATALOG_URL_SCHEME)) return "legacy_catalog_scheme"
+        val matchedDomain = CATALOG_DOMAINS.firstOrNull { domain -> lowerUrl.contains(domain) }
+        if (matchedDomain != null) return "catalog_domain:$matchedDomain"
+        return null
     }
 
     private fun safeAllProvidersSnapshot(): List<MainAPI> {
@@ -160,16 +182,19 @@ class ProviderClassifier(
             synchronized(APIHolder.allProviders) {
                 APIHolder.allProviders.toList()
             }
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            Log.w(TAG, "[${profile.catalogId}] Error con synchronized(APIHolder.allProviders): ${e.message}")
             try {
                 APIHolder.allProviders.toList()
-            } catch (_: Throwable) {
+            } catch (e2: Throwable) {
+                Log.e(TAG, "[${profile.catalogId}] Error leyendo APIHolder.allProviders: ${e2.message}", e2)
                 emptyList()
             }
         }
     }
 
     companion object {
+        private const val TAG = BaseCatalogProvider.TAG
         const val LEGACY_CATALOG_URL_SCHEME = "catalog://"
         private const val CATALOG_PACKAGE_PREFIX = "com.catalogos."
         private val CATALOG_DOMAINS = setOf("anilist.co", "themoviedb.org")

@@ -1,6 +1,7 @@
 package com.catalogos.core
 
 import android.util.Base64
+import android.util.Log
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.lagradost.cloudstream3.Actor
@@ -170,6 +171,7 @@ open class BaseCatalogProvider(
 
         // Busca coincidencias únicamente en los proveedores instalados permitidos por este catálogo.
         val matches = delegationEngine.findMatchingSources(detail)
+        Log.d(TAG, "[${profile.catalogId}] load(${detail.id}, \"${detail.title}\"): ${matches.size} fuentes coincidentes -> ${matches.joinToString { "${it.apiName}(${"%.2f".format(it.score)})" }}")
         val sourcesBanner = if (matches.isEmpty()) {
             "\n\n[Fuentes delegadas: sin coincidencias en proveedores permitidos]"
         } else {
@@ -217,7 +219,7 @@ open class BaseCatalogProvider(
                             sources = matches
                         )
                     )
-                    newEpisode(payload) {
+                    newEpisode(url = payload, fix = false, initializer = {
                         this.name = ep.title ?: "Episodio ${ep.number}"
                         this.season = ep.season
                         this.episode = ep.number
@@ -225,7 +227,7 @@ open class BaseCatalogProvider(
                         this.description = ep.overview
                         this.runTime = ep.runtimeMinutes
                         this.date = ep.airDateUnixSec?.times(1000L)
-                    }
+                    })
                 }
                 newAnimeLoadResponse(
                     name = detail.title,
@@ -257,7 +259,7 @@ open class BaseCatalogProvider(
                             sources = matches
                         )
                     )
-                    newEpisode(payload) {
+                    newEpisode(url = payload, fix = false, initializer = {
                         this.name = ep.title ?: "Episodio ${ep.number}"
                         this.season = ep.season
                         this.episode = ep.number
@@ -265,7 +267,7 @@ open class BaseCatalogProvider(
                         this.description = ep.overview
                         this.runTime = ep.runtimeMinutes
                         this.date = ep.airDateUnixSec?.times(1000L)
-                    }
+                    })
                 }
                 newTvSeriesLoadResponse(
                     name = detail.title,
@@ -286,7 +288,15 @@ open class BaseCatalogProvider(
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val payload = decodePayload(data) ?: return false
+        Log.d(TAG, "[${profile.catalogId}] loadLinks() recibido (len=${data.length}, preview=${data.take(80)})")
+        val payload = decodePayload(data) ?: run {
+            Log.e(TAG, "[${profile.catalogId}] loadLinks(): no se pudo decodificar payload -> preview=${data.take(140)}")
+            return false
+        }
+        Log.d(
+            TAG,
+            "[${profile.catalogId}] loadLinks() payload ok: item=${payload.itemId}, isMovie=${payload.isMovie}, S${payload.season}E${payload.episode}, fuentes=${payload.sources.size}"
+        )
         return delegationEngine.delegateLoadLinks(
             payload = payload,
             isCasting = isCasting,
@@ -394,19 +404,50 @@ open class BaseCatalogProvider(
     }
 
     private fun encodePayload(payload: PlaybackPayload): String {
-        val json = mapper.writeValueAsString(payload)
-        return Base64.encodeToString(
-            json.toByteArray(StandardCharsets.UTF_8),
-            Base64.NO_WRAP
-        )
+        // JSON plano empieza con "{\"", por lo que CloudStream MainAPIKt.fixUrl() nunca lo altera.
+        return mapper.writeValueAsString(payload)
     }
 
     private fun decodePayload(raw: String): PlaybackPayload? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+
+        // 1. Formato actual: JSON plano (startsWith("{\"")).
+        if (trimmed.startsWith("{")) {
+            return try {
+                mapper.readValue(trimmed, PlaybackPayload::class.java)
+            } catch (e: Throwable) {
+                Log.e(TAG, "[${profile.catalogId}] Error parseando JSON payload: ${e.message}", e)
+                null
+            }
+        }
+
+        // 2. Respaldo para episodios antiguos en Base64 (incluso si fixUrl antepuso https://dominio/).
+        val jsonStart = trimmed.indexOf('{')
+        if (jsonStart >= 0) {
+            return try {
+                mapper.readValue(trimmed.substring(jsonStart), PlaybackPayload::class.java)
+            } catch (e: Throwable) {
+                Log.w(TAG, "[${profile.catalogId}] Falló rescate JSON incrustado: ${e.message}")
+                null
+            }
+        }
+
+        val base64Candidate = if (trimmed.startsWith("http", ignoreCase = true)) {
+            trimmed.substringAfterLast("/")
+        } else {
+            trimmed
+        }
         return try {
-            val decoded = String(Base64.decode(raw, Base64.NO_WRAP), StandardCharsets.UTF_8)
+            val decoded = String(Base64.decode(base64Candidate, Base64.NO_WRAP), StandardCharsets.UTF_8)
             mapper.readValue(decoded, PlaybackPayload::class.java)
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            Log.e(TAG, "[${profile.catalogId}] Error decodificando Base64 payload: ${e.message}", e)
             null
         }
+    }
+
+    companion object {
+        internal const val TAG = "CatalogCore"
     }
 }

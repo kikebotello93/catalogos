@@ -5,16 +5,28 @@ import java.util.Locale
 
 /**
  * Normalización y puntuación de coincidencia entre títulos del catálogo (romaji, inglés,
- * japonés, español u original) y resultados devueltos por proveedores externos.
+ * japonés, español u original) y resultados devueltos por proveedores externos latinos o globales.
  */
 object TitleMatcher {
     private val yearRegex = Regex("""\((\d{4})\)|\b(19|20)\d{2}\b""")
     private val diacriticsRegex = Regex("""\p{InCombiningDiacriticalMarks}+""")
     private val nonWordRegex = Regex("""[^\p{L}\p{N}\s]+""")
     private val multiSpaceRegex = Regex("""\s+""")
+
+    // Equivalencias de temporada habituales en proveedores latinos e ingleses.
+    private val seasonPatterns = listOf(
+        Regex("""\b(\d+)\s*(?:st|nd|rd|th)\s+season\b"""),
+        Regex("""\b(?:temporada|temp|season|part|parte)\s*(\d+)\b"""),
+        Regex("""\bs(\d{1,2})\b""")
+    )
+
     private val noiseTokens = setOf(
-        "sub", "espanol", "esp", "latino", "castellano", "hd", "1080p", "720p",
-        "4k", "dub", "dubbed", "subbed", "online", "completa", "pelicula"
+        "sub", "espanol", "esp", "lat", "latino", "castellano", "cast", "audio", "dual",
+        "multi", "hd", "fhd", "uhd", "1080p", "720p", "4k", "dub", "dubbed", "subbed",
+        "online", "completa", "pelicula", "peliculas", "serie", "series", "anime",
+        "ova", "ona", "special", "especial", "ver", "gratis", "descargar", "the",
+        "movie", "temporada", "temp", "season", "capitulo", "capitulos", "episodio",
+        "episodios", "cour", "parte", "part", "uncensored", "remastered", "extended"
     )
 
     /**
@@ -31,18 +43,24 @@ object TitleMatcher {
         if (candNorm.isEmpty()) return 0.0
 
         val candTokens = tokenize(candNorm)
+        val candClean = candTokens.joinToString(" ")
         var best = 0.0
 
         for (rawTarget in targetTitles) {
             val targetNorm = normalizeTitle(rawTarget)
             if (targetNorm.isEmpty()) continue
 
+            val targetTokens = tokenize(targetNorm)
+            val targetClean = targetTokens.joinToString(" ")
+
             val baseScore = when {
                 candNorm == targetNorm -> 1.0
-                candNorm.contains(targetNorm) && targetNorm.length >= 4 -> 0.88
-                targetNorm.contains(candNorm) && candNorm.length >= 4 -> 0.82
+                candClean.isNotEmpty() && candClean == targetClean -> 0.98
+                candClean.contains(targetClean) && targetClean.length >= 4 -> 0.89
+                targetClean.contains(candClean) && candClean.length >= 4 -> 0.84
+                candNorm.contains(targetNorm) && targetNorm.length >= 4 -> 0.87
+                targetNorm.contains(candNorm) && candNorm.length >= 4 -> 0.81
                 else -> {
-                    val targetTokens = tokenize(targetNorm)
                     if (targetTokens.isEmpty() || candTokens.isEmpty()) {
                         0.0
                     } else {
@@ -50,7 +68,8 @@ object TitleMatcher {
                         val union = targetTokens.union(candTokens).size.toDouble()
                         val jaccard = if (union > 0) intersection / union else 0.0
                         val coverage = intersection / targetTokens.size.toDouble()
-                        (jaccard * 0.55) + (coverage * 0.45)
+                        val candCoverage = intersection / candTokens.size.toDouble()
+                        maxOf((jaccard * 0.50) + (coverage * 0.50), candCoverage * 0.80)
                     }
                 }
             }
@@ -61,13 +80,13 @@ object TitleMatcher {
 
         if (best <= 0.0) return 0.0
 
-        // Ajuste ligero por año de estreno cuando ambos están disponibles.
+        // Ajuste tolerante por año de estreno (±1 año sin penalización).
         val resolvedCandidateYear = candidateYear ?: extractYear(candidateTitle)
         if (targetYear != null && resolvedCandidateYear != null) {
             best += when {
                 targetYear == resolvedCandidateYear -> 0.05
-                kotlin.math.abs(targetYear - resolvedCandidateYear) == 1 -> 0.01
-                else -> -0.10
+                kotlin.math.abs(targetYear - resolvedCandidateYear) == 1 -> 0.02
+                else -> -0.08
             }
         }
 
@@ -75,16 +94,16 @@ object TitleMatcher {
     }
 
     /**
-     * Construye una lista deduplicada de consultas de búsqueda priorizando los títulos más útiles.
+     * Construye una lista deduplicada de consultas de búsqueda priorizando romaji, inglés,
+     * título principal, original, sinónimos y japonés/nativo.
      */
-    fun buildSearchQueries(detail: CatalogDetail, maxQueries: Int = 3): List<String> {
+    fun buildSearchQueries(detail: CatalogDetail, maxQueries: Int = 5): List<String> {
         val candidates = listOfNotNull(
             detail.romajiTitle,
             detail.englishTitle,
             detail.title,
-            detail.originalTitle,
-            detail.nativeTitle
-        ) + detail.altTitles
+            detail.originalTitle
+        ) + detail.altTitles.take(2) + listOfNotNull(detail.nativeTitle)
 
         val seen = LinkedHashSet<String>()
         val result = mutableListOf<String>()
@@ -119,12 +138,20 @@ object TitleMatcher {
     fun normalizeTitle(input: String): String {
         val withoutYear = input.replace(yearRegex, " ")
         val decomposed = Normalizer.normalize(withoutYear, Normalizer.Form.NFD)
-        val withoutAccents = diacriticsRegex.replace(decomposed, "")
-        return withoutAccents
+        var text = diacriticsRegex.replace(decomposed, "")
             .lowercase(Locale.ROOT)
             .replace(nonWordRegex, " ")
             .replace(multiSpaceRegex, " ")
             .trim()
+
+        // Unifica "Temporada 2", "2nd Season", "Season 2" y "S2" en "s2".
+        for (pattern in seasonPatterns) {
+            text = pattern.replace(text) { match ->
+                val num = match.groupValues.getOrNull(1)?.trimStart('0').orEmpty().ifEmpty { "0" }
+                "s$num"
+            }
+        }
+        return text.replace(multiSpaceRegex, " ").trim()
     }
 
     fun extractYear(input: String): Int? {

@@ -1,5 +1,6 @@
 package com.catalogos.core
 
+import android.util.Log
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.lagradost.cloudstream3.TvType
@@ -637,9 +638,13 @@ class TmdbClient(
                 mapOf("Accept" to "application/json")
             }
             val response = app.get(url, headers = headers)
-            if (response.code !in 200..299) return null
+            if (response.code !in 200..299) {
+                Log.w(BaseCatalogProvider.TAG, "TMDB HTTP ${response.code} en $path: ${response.text.take(200)}")
+                return null
+            }
             mapper.readTree(response.text)
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            Log.e(BaseCatalogProvider.TAG, "TMDB getJson error en $path: ${e.javaClass.simpleName}: ${e.message}", e)
             null
         }
     }
