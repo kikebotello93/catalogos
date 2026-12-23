@@ -1,0 +1,187 @@
+package com.catalogos.core
+
+import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.ProviderType
+import java.util.Locale
+
+enum class MatchReason {
+    USER_ALLOWED,
+    USER_DENIED,
+    TYPE_MATCH,
+    ALIAS_MATCH,
+    NONE
+}
+
+data class ClassifiedProvider(
+    val provider: MainAPI,
+    val key: String,
+    val allowed: Boolean,
+    val matchedByDefault: Boolean,
+    val defaultReason: MatchReason,
+    val effectiveReason: MatchReason
+)
+
+/**
+ * Clasificador automático de proveedores en 3 capas con aislamiento estricto por catálogo:
+ *
+ * 1. Inspección de [MainAPI.supportedTypes] frente a los valores reales de [com.lagradost.cloudstream3.TvType].
+ * 2. Lista editable de alias de respaldo por catálogo (ej. MonoChinos, AnimeAV, DoramasFlix, AllCalidad...).
+ * 3. Selección explícita del usuario guardada únicamente para este [CatalogProfile.catalogId].
+ *
+ * En la primera ejecución se aplica una lista blanca estricta basada solo en las capas 1 y 2
+ * (nunca se activan todos los proveedores instalados por defecto).
+ */
+class ProviderClassifier(
+    private val profile: CatalogProfile,
+    private val storage: CatalogStorage
+) {
+    /**
+     * Devuelve la lista completa de proveedores externos instalados (excluyendo este catálogo
+     * y otros catálogos creados con CatalogCore), clasificados y ordenados alfabéticamente.
+     */
+    fun listInstalledProviders(): List<ClassifiedProvider> {
+        val snapshot = safeAllProvidersSnapshot()
+        val aliases = normalizeAliases(storage.getCustomAliases(profile.defaultAliases))
+
+        val externalProviders = snapshot.filter { api -> !isSelfOrCatalogProvider(api) }
+            .distinctBy { providerKey(it) }
+            .sortedBy { it.name.lowercase(Locale.ROOT) }
+
+        val firstRun = !storage.isInitialized()
+        if (firstRun && externalProviders.isNotEmpty()) {
+            val defaultWhitelist = externalProviders
+                .filter { evaluateDefaultMatch(it, aliases) != MatchReason.NONE }
+                .map { providerKey(it) }
+                .toSet()
+            storage.setAllowedProviderKeys(defaultWhitelist)
+            storage.setDeniedProviderKeys(emptySet())
+            storage.setInitialized(true)
+        }
+
+        val allowedSet = storage.getAllowedProviderKeys()
+        val deniedSet = storage.getDeniedProviderKeys()
+
+        return externalProviders.map { api ->
+            val key = providerKey(api)
+            val defaultReason = evaluateDefaultMatch(api, aliases)
+            val matchedByDefault = defaultReason != MatchReason.NONE
+
+            val (allowed, effectiveReason) = when {
+                deniedSet.contains(key) -> false to MatchReason.USER_DENIED
+                allowedSet.contains(key) -> true to if (matchedByDefault) defaultReason else MatchReason.USER_ALLOWED
+                else -> matchedByDefault to defaultReason
+            }
+
+            ClassifiedProvider(
+                provider = api,
+                key = key,
+                allowed = allowed,
+                matchedByDefault = matchedByDefault,
+                defaultReason = defaultReason,
+                effectiveReason = effectiveReason
+            )
+        }
+    }
+
+    /**
+     * Devuelve únicamente los [MainAPI] instalados y permitidos por ESTE catálogo.
+     */
+    fun getAllowedProviders(): List<MainAPI> {
+        return listInstalledProviders()
+            .filter { it.allowed }
+            .map { it.provider }
+    }
+
+    fun evaluateDefaultMatch(api: MainAPI, normalizedAliases: Set<String>): MatchReason {
+        // Capa 1: supportedTypes vs TvType reales del SDK
+        val types = api.supportedTypes
+        if (types.isNotEmpty()) {
+            val hasAllowedType = types.any { profile.defaultAllowedTypes.contains(it) }
+            val onlyExcludedTypes = profile.excludeOnlyIfAllInTypes.isNotEmpty() &&
+                types.all { profile.excludeOnlyIfAllInTypes.contains(it) }
+            if (hasAllowedType && !onlyExcludedTypes) {
+                return MatchReason.TYPE_MATCH
+            }
+        }
+
+        // Capa 2: alias de respaldo (nombre o plugin origen normalizados)
+        if (normalizedAliases.isNotEmpty()) {
+            val nameNorm = normalizeKey(api.name)
+            val pluginNorm = normalizeKey(api.sourcePlugin.orEmpty())
+            val matched = normalizedAliases.any { alias ->
+                alias.isNotEmpty() && (
+                    nameNorm == alias ||
+                        nameNorm.contains(alias) ||
+                        (pluginNorm.isNotEmpty() && (pluginNorm == alias || pluginNorm.contains(alias)))
+                    )
+            }
+            if (matched) {
+                return MatchReason.ALIAS_MATCH
+            }
+        }
+
+        return MatchReason.NONE
+    }
+
+    fun allowAll() {
+        val allKeys = listInstalledProviders().map { it.key }
+        storage.setAllProvidersAllowed(allKeys, allowed = true)
+    }
+
+    fun blockAll() {
+        val allKeys = listInstalledProviders().map { it.key }
+        storage.setAllProvidersAllowed(allKeys, allowed = false)
+    }
+
+    fun setAllowed(providerKey: String, allowed: Boolean) {
+        storage.setProviderAllowed(providerKey, allowed)
+    }
+
+    fun resetToDefaults() {
+        storage.resetProviderSelection()
+        // Re-evalua inmediatamente la lista blanca de capas 1 y 2.
+        listInstalledProviders()
+    }
+
+    private fun isSelfOrCatalogProvider(api: MainAPI): Boolean {
+        if (api.name.equals(profile.displayName, ignoreCase = true)) return true
+        if (api.mainUrl.startsWith(CATALOG_URL_SCHEME, ignoreCase = true)) return true
+        if (api.javaClass.name.startsWith(CATALOG_PACKAGE_PREFIX)) return true
+        if (api.providerType == ProviderType.MetaProvider) return true
+        if (api is BaseCatalogProvider) return true
+        return false
+    }
+
+    private fun safeAllProvidersSnapshot(): List<MainAPI> {
+        return try {
+            synchronized(APIHolder.allProviders) {
+                APIHolder.allProviders.toList()
+            }
+        } catch (_: Throwable) {
+            try {
+                APIHolder.allProviders.toList()
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+    }
+
+    companion object {
+        const val CATALOG_URL_SCHEME = "catalog://"
+        private const val CATALOG_PACKAGE_PREFIX = "com.catalogos."
+
+        fun providerKey(api: MainAPI): String {
+            val base = api.sourcePlugin?.takeIf { it.isNotBlank() } ?: api.javaClass.name
+            return "${normalizeKey(api.name)}|${normalizeKey(base)}"
+        }
+
+        fun normalizeAliases(aliases: List<String>): Set<String> {
+            return aliases.map { normalizeKey(it) }.filter { it.isNotEmpty() }.toSet()
+        }
+
+        fun normalizeKey(value: String): String {
+            return value.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "")
+        }
+    }
+}

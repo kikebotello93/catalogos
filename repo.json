@@ -1,0 +1,8 @@
+{
+  "name": "Catálogos CloudStream",
+  "description": "Repositorio de 4 catálogos temáticos independientes (Anime, Doramas, Películas y Series) sin alojar video; delegan búsqueda y reproducción a tus proveedores instalados y permitidos.",
+  "manifestVersion": 1,
+  "pluginLists": [
+    "https://raw.githubusercontent.com/kikebotello93/catalogos/builds/plugins.json"
+  ]
+}

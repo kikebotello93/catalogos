@@ -1,0 +1,412 @@
+package com.catalogos.core
+
+import android.util.Base64
+import com.fasterxml.jackson.databind.DeserializationFeature
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.lagradost.cloudstream3.Actor
+import com.lagradost.cloudstream3.ActorData
+import com.lagradost.cloudstream3.DubStatus
+import com.lagradost.cloudstream3.ErrorLoadingException
+import com.lagradost.cloudstream3.HomePageList
+import com.lagradost.cloudstream3.HomePageResponse
+import com.lagradost.cloudstream3.LoadResponse
+import com.lagradost.cloudstream3.LoadResponse.Companion.addAniListId
+import com.lagradost.cloudstream3.LoadResponse.Companion.addImdbId
+import com.lagradost.cloudstream3.LoadResponse.Companion.addMalId
+import com.lagradost.cloudstream3.LoadResponse.Companion.addTMDbId
+import com.lagradost.cloudstream3.LoadResponse.Companion.addTrailer
+import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.MainPageData
+import com.lagradost.cloudstream3.MainPageRequest
+import com.lagradost.cloudstream3.NextAiring
+import com.lagradost.cloudstream3.Score
+import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.ShowStatus
+import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.addEpisodes
+import com.lagradost.cloudstream3.newAnimeLoadResponse
+import com.lagradost.cloudstream3.newAnimeSearchResponse
+import com.lagradost.cloudstream3.newEpisode
+import com.lagradost.cloudstream3.newHomePageResponse
+import com.lagradost.cloudstream3.newMovieLoadResponse
+import com.lagradost.cloudstream3.newMovieSearchResponse
+import com.lagradost.cloudstream3.newTvSeriesLoadResponse
+import com.lagradost.cloudstream3.newTvSeriesSearchResponse
+import com.lagradost.cloudstream3.utils.ExtractorLink
+import java.nio.charset.StandardCharsets
+
+/**
+ * Proveedor base reutilizable por los 4 catálogos temáticos (y futuros catálogos).
+ *
+ * Centraliza:
+ * - Paginación y caché por catálogo.
+ * - Carga de portada, secciones dinámicas de géneros y filas personales de AniList.
+ * - Construcción de fichas de detalle con IDs externos (`AniList`, `MAL`, `TMDB`, `IMDb`).
+ * - Delegación estricta de búsqueda y reproducción hacia los proveedores permitidos.
+ */
+open class BaseCatalogProvider(
+    val profile: CatalogProfile,
+    val storage: CatalogStorage = CatalogStorage(profile.catalogId),
+    private val defaultTmdbKey: String = ""
+) : MainAPI() {
+
+    override var mainUrl: String = profile.mainUrl
+    override var name: String = profile.displayName
+    override var lang: String = profile.lang
+    override val hasMainPage: Boolean = true
+    override val supportedTypes: Set<TvType> = profile.providerSupportedTypes
+
+    private val mapper = jacksonObjectMapper().configure(
+        DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,
+        false
+    )
+
+    val cache: CatalogCache = CatalogCache(defaultTtlMs = profile.cacheTtlMs)
+    val classifier: ProviderClassifier = ProviderClassifier(profile, storage)
+    private val delegationEngine = DelegationEngine(classifier, cache)
+    private val aniListClient = AniListClient(mapper, cache, profile.cacheTtlMs)
+    private val tmdbClient = TmdbClient(mapper, cache, profile.cacheTtlMs)
+
+    @Volatile
+    private var cachedDynamicSections: List<MainPageData>? = null
+
+    override val mainPage: List<MainPageData>
+        get() {
+            val base = mutableListOf<MainPageData>()
+
+            if (profile.supportsAniListUsername && storage.getAniListUsername().isNotBlank()) {
+                base.add(MainPageData(name = "Viendo (AniList)", data = "USER_CURRENT"))
+                base.add(MainPageData(name = "Planificando (AniList)", data = "USER_PLANNING"))
+            }
+
+            profile.staticSections.forEach { section ->
+                base.add(
+                    MainPageData(
+                        name = section.title,
+                        data = section.queryKey,
+                        horizontalImages = section.horizontalImages
+                    )
+                )
+            }
+
+            val dynamic = cachedDynamicSections
+            if (!dynamic.isNullOrEmpty()) {
+                base.addAll(dynamic)
+            }
+            return base
+        }
+
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        ensureApiKeyIfNeeded()
+        // Intenta poblar géneros reales en la primera carga.
+        if (page == 1 && cachedDynamicSections == null && profile.loadDynamicGenres) {
+            loadDynamicGenresSilently()
+        }
+
+        val pageResult = when (profile.sourceKind) {
+            CatalogSourceKind.ANILIST -> aniListClient.getSectionPage(
+                queryKey = request.data,
+                page = page,
+                pageSize = profile.pageSize,
+                username = storage.getAniListUsername()
+            )
+            else -> tmdbClient.getSectionPage(
+                profile = profile,
+                queryKey = request.data,
+                page = page,
+                apiKey = resolveTmdbKey(),
+                preferredLang = storage.getTmdbLanguage(profile.defaultTmdbLanguage),
+                includeWesternAnimation = storage.getIncludeWesternAnimation()
+            )
+        }
+
+        val responses = pageResult.items.map { it.toSearchResponse() }
+        return newHomePageResponse(
+            HomePageList(
+                name = request.name,
+                list = responses,
+                isHorizontalImages = request.horizontalImages
+            ),
+            hasNext = pageResult.hasNext
+        )
+    }
+
+    override suspend fun search(query: String): List<SearchResponse> {
+        ensureApiKeyIfNeeded()
+        val pageResult = when (profile.sourceKind) {
+            CatalogSourceKind.ANILIST -> aniListClient.search(query, page = 1, pageSize = profile.pageSize)
+            else -> tmdbClient.search(
+                profile = profile,
+                queryText = query,
+                page = 1,
+                apiKey = resolveTmdbKey(),
+                preferredLang = storage.getTmdbLanguage(profile.defaultTmdbLanguage),
+                includeWesternAnimation = storage.getIncludeWesternAnimation()
+            )
+        }
+        return pageResult.items.map { it.toSearchResponse() }
+    }
+
+    override suspend fun load(url: String): LoadResponse? {
+        ensureApiKeyIfNeeded()
+        val itemId = extractItemId(url) ?: return null
+
+        val detail = when (profile.sourceKind) {
+            CatalogSourceKind.ANILIST -> {
+                val idInt = itemId.toIntOrNull() ?: return null
+                aniListClient.getDetail(idInt)
+            }
+            else -> tmdbClient.getDetail(
+                profile = profile,
+                tmdbId = itemId,
+                apiKey = resolveTmdbKey(),
+                preferredLang = storage.getTmdbLanguage(profile.defaultTmdbLanguage)
+            )
+        } ?: return null
+
+        // Busca coincidencias únicamente en los proveedores instalados permitidos por este catálogo.
+        val matches = delegationEngine.findMatchingSources(detail)
+        val sourcesBanner = if (matches.isEmpty()) {
+            "\n\n[Fuentes delegadas: sin coincidencias en proveedores permitidos]"
+        } else {
+            val names = matches.joinToString(", ") { it.apiName }
+            "\n\n[Fuentes delegadas (${matches.size}): $names]"
+        }
+        val finalPlot = (detail.plot ?: "").trim() + sourcesBanner
+
+        val actors = detail.actors.map { actor ->
+            ActorData(
+                actor = Actor(name = actor.name, image = actor.imageUrl),
+                roleString = actor.role
+            )
+        }
+        val recs = detail.recommendations.map { it.toSearchResponse() }
+
+        return when {
+            detail.isMovie -> {
+                val payload = encodePayload(
+                    PlaybackPayload(
+                        catalogId = profile.catalogId,
+                        itemId = detail.id,
+                        isMovie = true,
+                        sources = matches
+                    )
+                )
+                newMovieLoadResponse(
+                    name = detail.title,
+                    url = buildItemUrl(detail.id),
+                    type = detail.tvType,
+                    dataUrl = payload
+                ) {
+                    applyCommonMetadata(this, detail, finalPlot, actors, recs)
+                }
+            }
+            profile.sourceKind == CatalogSourceKind.ANILIST -> {
+                val episodes = detail.episodes.map { ep ->
+                    val payload = encodePayload(
+                        PlaybackPayload(
+                            catalogId = profile.catalogId,
+                            itemId = detail.id,
+                            isMovie = false,
+                            season = ep.season,
+                            episode = ep.number,
+                            sources = matches
+                        )
+                    )
+                    newEpisode(payload) {
+                        this.name = ep.title ?: "Episodio ${ep.number}"
+                        this.season = ep.season
+                        this.episode = ep.number
+                        this.posterUrl = ep.posterUrl
+                        this.description = ep.overview
+                        this.runTime = ep.runtimeMinutes
+                        this.date = ep.airDateUnixSec?.times(1000L)
+                    }
+                }
+                newAnimeLoadResponse(
+                    name = detail.title,
+                    url = buildItemUrl(detail.id),
+                    type = detail.tvType
+                ) {
+                    this.engName = detail.englishTitle
+                    this.japName = detail.nativeTitle
+                    this.showStatus = if (detail.isOngoing) ShowStatus.Ongoing else ShowStatus.Completed
+                    if (detail.nextAiringEpisode != null && detail.nextAiringUnixSec != null) {
+                        this.nextAiring = NextAiring(
+                            episode = detail.nextAiringEpisode,
+                            unixTime = detail.nextAiringUnixSec
+                        )
+                    }
+                    addEpisodes(DubStatus.Subbed, episodes)
+                    applyCommonMetadata(this, detail, finalPlot, actors, recs)
+                }
+            }
+            else -> {
+                val episodes = detail.episodes.map { ep ->
+                    val payload = encodePayload(
+                        PlaybackPayload(
+                            catalogId = profile.catalogId,
+                            itemId = detail.id,
+                            isMovie = false,
+                            season = ep.season,
+                            episode = ep.number,
+                            sources = matches
+                        )
+                    )
+                    newEpisode(payload) {
+                        this.name = ep.title ?: "Episodio ${ep.number}"
+                        this.season = ep.season
+                        this.episode = ep.number
+                        this.posterUrl = ep.posterUrl
+                        this.description = ep.overview
+                        this.runTime = ep.runtimeMinutes
+                        this.date = ep.airDateUnixSec?.times(1000L)
+                    }
+                }
+                newTvSeriesLoadResponse(
+                    name = detail.title,
+                    url = buildItemUrl(detail.id),
+                    type = detail.tvType,
+                    episodes = episodes
+                ) {
+                    this.showStatus = if (detail.isOngoing) ShowStatus.Ongoing else ShowStatus.Completed
+                    applyCommonMetadata(this, detail, finalPlot, actors, recs)
+                }
+            }
+        }
+    }
+
+    override suspend fun loadLinks(
+        data: String,
+        isCasting: Boolean,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val payload = decodePayload(data) ?: return false
+        return delegationEngine.delegateLoadLinks(
+            payload = payload,
+            isCasting = isCasting,
+            subtitleCallback = subtitleCallback,
+            callback = callback
+        )
+    }
+
+    fun clearCache() {
+        cache.clear()
+        cachedDynamicSections = null
+    }
+
+    private suspend fun applyCommonMetadata(
+        response: LoadResponse,
+        detail: CatalogDetail,
+        finalPlot: String,
+        actors: List<ActorData>,
+        recs: List<SearchResponse>
+    ) {
+        response.posterUrl = detail.posterUrl
+        response.backgroundPosterUrl = detail.backdropUrl
+        response.logoUrl = detail.logoUrl
+        response.year = detail.year
+        response.plot = finalPlot
+        response.tags = detail.genres
+        response.duration = detail.durationMinutes
+        response.score = detail.score100?.let { Score.from100(it) }
+        response.actors = actors
+        response.recommendations = recs
+
+        detail.anilistId?.let { response.addAniListId(it) }
+        detail.malId?.let { response.addMalId(it) }
+        detail.tmdbId?.let { response.addTMDbId(it) }
+        detail.imdbId?.let { response.addImdbId(it) }
+        detail.trailerUrl?.let { response.addTrailer(it) }
+    }
+
+    private suspend fun loadDynamicGenresSilently() {
+        val genres = try {
+            when (profile.sourceKind) {
+                CatalogSourceKind.ANILIST -> aniListClient.getGenres()
+                else -> tmdbClient.getGenres(
+                    isMovie = profile.sourceKind == CatalogSourceKind.TMDB_MOVIE,
+                    apiKey = resolveTmdbKey(),
+                    preferredLang = storage.getTmdbLanguage(profile.defaultTmdbLanguage),
+                    fallbackLang = profile.fallbackTmdbLanguage,
+                    excludeAnimation = profile.excludeTmdbAnimationByDefault &&
+                        !storage.getIncludeWesternAnimation()
+                )
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+
+        if (genres.isNotEmpty()) {
+            val prefix = if (profile.sourceKind == CatalogSourceKind.ANILIST) "GENRE:" else "genre:"
+            cachedDynamicSections = genres.take(profile.maxDynamicGenres).map { genre ->
+                MainPageData(name = "Género: ${genre.name}", data = "$prefix${genre.id}")
+            }
+        }
+    }
+
+    private fun ensureApiKeyIfNeeded() {
+        if (profile.requiresTmdbKey && resolveTmdbKey().isBlank()) {
+            throw ErrorLoadingException(
+                "Configura tu TMDB API Key (v3 o token v4) en los ajustes de \"${profile.displayName}\"."
+            )
+        }
+    }
+
+    private fun resolveTmdbKey(): String {
+        return storage.getTmdbApiKey(buildDefault = defaultTmdbKey)
+    }
+
+    private fun CatalogItem.toSearchResponse(): SearchResponse {
+        val url = buildItemUrl(id)
+        return when {
+            isMovie -> newMovieSearchResponse(title, url, tvType) {
+                this.posterUrl = this@toSearchResponse.posterUrl
+                this.year = this@toSearchResponse.year
+                this.score = this@toSearchResponse.score100?.let { Score.from100(it) }
+            }
+            profile.sourceKind == CatalogSourceKind.ANILIST -> newAnimeSearchResponse(title, url, tvType) {
+                this.posterUrl = this@toSearchResponse.posterUrl
+                this.year = this@toSearchResponse.year
+                this.score = this@toSearchResponse.score100?.let { Score.from100(it) }
+            }
+            else -> newTvSeriesSearchResponse(title, url, tvType) {
+                this.posterUrl = this@toSearchResponse.posterUrl
+                this.year = this@toSearchResponse.year
+                this.score = this@toSearchResponse.score100?.let { Score.from100(it) }
+            }
+        }
+    }
+
+    private fun buildItemUrl(id: String): String {
+        return "${ProviderClassifier.CATALOG_URL_SCHEME}${profile.catalogId}/$id"
+    }
+
+    private fun extractItemId(url: String): String? {
+        val prefix = "${ProviderClassifier.CATALOG_URL_SCHEME}${profile.catalogId}/"
+        return when {
+            url.startsWith(prefix) -> url.removePrefix(prefix).trim().ifEmpty { null }
+            url.contains("/") -> url.substringAfterLast("/").trim().ifEmpty { null }
+            else -> url.trim().ifEmpty { null }
+        }
+    }
+
+    private fun encodePayload(payload: PlaybackPayload): String {
+        val json = mapper.writeValueAsString(payload)
+        return Base64.encodeToString(
+            json.toByteArray(StandardCharsets.UTF_8),
+            Base64.NO_WRAP
+        )
+    }
+
+    private fun decodePayload(raw: String): PlaybackPayload? {
+        return try {
+            val decoded = String(Base64.decode(raw, Base64.NO_WRAP), StandardCharsets.UTF_8)
+            mapper.readValue(decoded, PlaybackPayload::class.java)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+}
