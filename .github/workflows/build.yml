@@ -34,25 +34,26 @@ jobs:
           path: "builds"
 
       - name: Prepare builds branch if missing
-      run: |
-      mkdir -p "$GITHUB_WORKSPACE/builds"
-      cd "$GITHUB_WORKSPACE/builds"
-      if [ ! -d .git ]; then
-      git init
-      fi
-      REPO_URL="https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
-      if git remote get-url origin >/dev/null 2>&1; then
-        git remote set-url origin "$REPO_URL"
-      else
-        git remote add origin "$REPO_URL"
-      fi
-      if git ls-remote --exit-code --heads origin builds >/dev/null 2>&1; then
-        git fetch origin builds
-        git checkout -B builds FETCH_HEAD
-      else
-        git checkout --orphan builds
-        git rm -rf . >/dev/null 2>&1 || true
-      fi
+        if: steps.checkout_builds.outcome != 'success'
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/builds"
+          cd "$GITHUB_WORKSPACE/builds"
+          if [ ! -d .git ]; then
+            git init
+          fi
+          git config --local --unset-all http.https://github.com/.extraheader >/dev/null 2>&1 || true
+          REPO_URL="https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          if git remote get-url origin >/dev/null 2>&1; then
+            git remote set-url origin "$REPO_URL"
+          else
+            git remote add origin "$REPO_URL"
+          fi
+          if git show-ref --verify --quiet refs/heads/builds; then
+            git checkout builds
+          else
+            git checkout --orphan builds
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
 
       - name: Clean old builds
         run: rm -f "$GITHUB_WORKSPACE/builds/"*.cs3 "$GITHUB_WORKSPACE/builds/plugins.json"
