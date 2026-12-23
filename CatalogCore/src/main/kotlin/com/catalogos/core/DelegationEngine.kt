@@ -320,30 +320,18 @@ class DelegationEngine(
         var hasExactHit = false
 
         for (query in queries) {
-            var timedOut = false
-            val responses = try {
-                val res = withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
-                    provider.search(query)
-                }
-                if (res == null) timedOut = true
-                res
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                Log.e(TAG, "[${provider.name}] Excepción en search(\"$query\"): ${e.javaClass.simpleName}: ${e.message}", e)
-                null
-            }
+            val (responses, overloadUsed, timedOut) = invokeProviderSearch(provider, query)
 
             if (timedOut) {
-                Log.w(TAG, "[${provider.name}] Timeout (${SEARCH_TIMEOUT_MS}ms) en search(\"$query\")")
+                Log.w(TAG, "[${provider.name}] Timeout (${SEARCH_TIMEOUT_MS}ms) en $overloadUsed")
                 continue
             }
             if (responses.isNullOrEmpty()) {
-                Log.d(TAG, "[${provider.name}] search(\"$query\") devolvió 0 resultados")
+                Log.d(TAG, "[${provider.name}] $overloadUsed devolvió 0 resultados")
                 continue
             }
 
-            Log.d(TAG, "[${provider.name}] search(\"$query\") devolvió ${responses.size} candidatos")
+            Log.d(TAG, "[${provider.name}] $overloadUsed devolvió ${responses.size} candidatos")
 
             for (resp in responses) {
                 val cleanUrl = resp.url.trim()
@@ -418,6 +406,82 @@ class DelegationEngine(
             )
         }
         return winners
+    }
+
+    /**
+     * Llama primero a `search(query, 1)` (API paginada moderna de CloudStream que devuelve
+     * `SearchResponseList?`). Si lanza `NotImplementedError` o devuelve null/vacío, hace fallback
+     * a `search(query)`. Registra la sobrecarga utilizada.
+     */
+    private suspend fun invokeProviderSearch(
+        provider: MainAPI,
+        query: String
+    ): Triple<List<SearchResponse>?, String, Boolean> {
+        val pagedLabel = "search(\"$query\", 1)"
+        var pagedTimedOut = false
+        var pagedShouldFallback = false
+        val pagedItems: List<SearchResponse>? = try {
+            var completedInside = false
+            val res = withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
+                val list = provider.search(query, 1)
+                completedInside = true
+                list?.items
+            }
+            if (!completedInside) {
+                pagedTimedOut = true
+            }
+            res
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: NotImplementedError) {
+            Log.d(TAG, "[${provider.name}] $pagedLabel lanzó NotImplementedError; probando search(\"$query\")")
+            pagedShouldFallback = true
+            null
+        } catch (e: Throwable) {
+            Log.e(TAG, "[${provider.name}] Excepción en $pagedLabel: ${e.javaClass.simpleName}: ${e.message}", e)
+            pagedShouldFallback = true
+            null
+        }
+
+        if (!pagedItems.isNullOrEmpty()) {
+            return Triple(pagedItems, pagedLabel, false)
+        }
+        if (pagedTimedOut && !pagedShouldFallback) {
+            return Triple(null, pagedLabel, true)
+        }
+
+        // Fallback a la sobrecarga clásica search(query)
+        val legacyLabel = "search(\"$query\")"
+        var legacyTimedOut = false
+        val legacyItems: List<SearchResponse>? = try {
+            var completedInside = false
+            val res = withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
+                val list = provider.search(query)
+                completedInside = true
+                list
+            }
+            if (!completedInside) {
+                legacyTimedOut = true
+            }
+            res
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: NotImplementedError) {
+            Log.d(TAG, "[${provider.name}] $legacyLabel no implementado (NotImplementedError)")
+            null
+        } catch (e: Throwable) {
+            Log.e(TAG, "[${provider.name}] Excepción en $legacyLabel: ${e.javaClass.simpleName}: ${e.message}", e)
+            null
+        }
+
+        return if (!legacyItems.isNullOrEmpty()) {
+            Triple(legacyItems, legacyLabel, false)
+        } else if (legacyTimedOut) {
+            Triple(null, legacyLabel, true)
+        } else {
+            val usedLabel = if (pagedShouldFallback) legacyLabel else "$pagedLabel -> $legacyLabel"
+            Triple(legacyItems ?: pagedItems, usedLabel, false)
+        }
     }
 
     private suspend fun loadLinksForProviderCandidates(
