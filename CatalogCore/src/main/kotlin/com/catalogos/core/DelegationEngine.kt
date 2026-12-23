@@ -169,22 +169,22 @@ class DelegationEngine(
 
         var groupedByProvider = buildGroups(payload.sources)
 
-        // Fallback real: si el payload venía sin candidatos válidos, reintentamos la búsqueda
-        // dentro de loadLinks() usando los títulos del payload o recuperando el detalle por itemId.
+        // Resolución diferida con caché en memoria: al abrir la ficha no se consulta ningún proveedor;
+        // al reproducir el episodio 1 se busca en paralelo y los episodios 2, 3, ... reutilizan la caché.
         if (groupedByProvider.isEmpty() && eligibleProviders.isNotEmpty() && fallbackDetailLoader != null) {
-            Log.d(TAG, "Payload sin fuentes válidas para item=${payload.itemId}; ejecutando búsqueda de respaldo en loadLinks()...")
+            Log.d(TAG, "Resolviendo fuentes en loadLinks() para item=${payload.itemId} (con caché por título)...")
             val fallbackDetail = try {
                 fallbackDetailLoader(payload)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                Log.w(TAG, "Error recuperando detalle de respaldo para item=${payload.itemId}: ${e.javaClass.simpleName}: ${e.message}")
+                Log.w(TAG, "Error recuperando detalle para item=${payload.itemId}: ${e.javaClass.simpleName}: ${e.message}")
                 null
             }
             if (fallbackDetail != null) {
-                val retryMatches = findMatchingSources(fallbackDetail, bypassCache = true)
-                Log.d(TAG, "Búsqueda de respaldo en loadLinks() devolvió ${retryMatches.size} candidatos.")
-                groupedByProvider = buildGroups(retryMatches)
+                val resolvedMatches = findMatchingSources(fallbackDetail, bypassCache = false)
+                Log.d(TAG, "Fuentes resueltas en loadLinks() para item=${payload.itemId}: ${resolvedMatches.size} candidato(s).")
+                groupedByProvider = buildGroups(resolvedMatches)
             }
         }
 
@@ -776,8 +776,8 @@ class DelegationEngine(
         private const val WAIT_POLL_INTERVAL_MS = 150L
         private const val MIN_MATCH_SCORE = 0.50
         private const val EARLY_STOP_SCORE = 0.94
-        private const val MATCH_CACHE_TTL_MS = 10L * 60L * 1000L
-        private const val LOAD_CACHE_TTL_MS = 10L * 60L * 1000L
+        private const val MATCH_CACHE_TTL_MS = 15L * 60L * 1000L
+        private const val LOAD_CACHE_TTL_MS = 15L * 60L * 1000L
 
         private val QUALITY_2160_REGEX = Regex("""(?:^|[^a-z0-9])(?:2160p?|4k|uhd)(?:[^a-z0-9]|$)""")
         private val QUALITY_1440_REGEX = Regex("""(?:^|[^a-z0-9])(?:1440p?|2k|qhd)(?:[^a-z0-9]|$)""")

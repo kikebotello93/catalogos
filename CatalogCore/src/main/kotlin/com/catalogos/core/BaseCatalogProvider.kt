@@ -172,16 +172,14 @@ open class BaseCatalogProvider(
             }
         } ?: return null
 
-        // Busca coincidencias únicamente en los proveedores instalados permitidos por este catálogo.
-        val matches = delegationEngine.findMatchingSources(detail)
-        Log.d(TAG, "[${profile.catalogId}] load(${detail.id}, \"${detail.title}\"): ${matches.size} fuentes coincidentes -> ${matches.joinToString { "${it.apiName}(${"%.2f".format(it.score)})" }}")
-        val sourcesBanner = if (matches.isEmpty()) {
-            "\n\n[Fuentes delegadas: sin coincidencias en proveedores permitidos]"
-        } else {
-            val names = matches.map { it.apiName }.distinct().joinToString(", ")
-            "\n\n[Fuentes delegadas (${matches.map { it.apiName }.distinct().size}): $names]"
-        }
-        val finalPlot = (detail.plot ?: "").trim() + sourcesBanner
+        // No buscamos en proveedores externos durante load() para que abrir la ficha sea instantáneo.
+        // La búsqueda y delegación ocurren de forma diferida al reproducir (loadLinks) con caché por título.
+        val finalPlot = (detail.plot ?: "").trim()
+        Log.d(
+            TAG,
+            "[${profile.catalogId}] load(${detail.id}, \"${detail.title}\") instantáneo -> " +
+                "eps=${detail.episodes.size}, isMovie=${detail.isMovie}, sinopsis=${finalPlot.length}c"
+        )
 
         val actors = detail.actors.map { actor ->
             ActorData(
@@ -198,7 +196,7 @@ open class BaseCatalogProvider(
                         catalogId = profile.catalogId,
                         itemId = detail.id,
                         isMovie = true,
-                        sources = matches,
+                        sources = emptyList(),
                         title = detail.title,
                         englishTitle = detail.englishTitle,
                         romajiTitle = detail.romajiTitle,
@@ -225,7 +223,7 @@ open class BaseCatalogProvider(
                             isMovie = false,
                             season = ep.season,
                             episode = ep.number,
-                            sources = matches,
+                            sources = emptyList(),
                             title = detail.title,
                             englishTitle = detail.englishTitle,
                             romajiTitle = detail.romajiTitle,
@@ -271,7 +269,7 @@ open class BaseCatalogProvider(
                             isMovie = false,
                             season = ep.season,
                             episode = ep.number,
-                            sources = matches,
+                            sources = emptyList(),
                             title = detail.title,
                             englishTitle = detail.englishTitle,
                             romajiTitle = detail.romajiTitle,
