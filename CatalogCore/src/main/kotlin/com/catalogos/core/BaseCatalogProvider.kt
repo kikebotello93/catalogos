@@ -19,6 +19,7 @@ import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MainPageData
 import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.NextAiring
+import com.lagradost.cloudstream3.ProviderType
 import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.ShowStatus
@@ -55,6 +56,7 @@ open class BaseCatalogProvider(
     override var name: String = profile.displayName
     override var lang: String = profile.lang
     override val hasMainPage: Boolean = true
+    override val providerType: ProviderType = ProviderType.MetaProvider
     override val supportedTypes: Set<TvType> = profile.providerSupportedTypes
 
     private val mapper = jacksonObjectMapper().configure(
@@ -121,7 +123,9 @@ open class BaseCatalogProvider(
             )
         }
 
-        val responses = pageResult.items.map { it.toSearchResponse() }
+        val validItems = pageResult.items.filter { !it.posterUrl.isNullOrBlank() }
+        val responses = (if (validItems.isNotEmpty()) validItems else pageResult.items)
+            .map { it.toSearchResponse() }
         return newHomePageResponse(
             HomePageList(
                 name = request.name,
@@ -150,19 +154,18 @@ open class BaseCatalogProvider(
 
     override suspend fun load(url: String): LoadResponse? {
         ensureApiKeyIfNeeded()
-        val itemId = extractItemId(url) ?: return null
 
         val detail = when (profile.sourceKind) {
-            CatalogSourceKind.ANILIST -> {
-                val idInt = itemId.toIntOrNull() ?: return null
-                aniListClient.getDetail(idInt)
+            CatalogSourceKind.ANILIST -> aniListClient.getDetailFromUrl(url)
+            else -> {
+                val itemId = ProviderClassifier.extractNumericId(url) ?: return null
+                tmdbClient.getDetail(
+                    profile = profile,
+                    tmdbId = itemId,
+                    apiKey = resolveTmdbKey(),
+                    preferredLang = storage.getTmdbLanguage(profile.defaultTmdbLanguage)
+                )
             }
-            else -> tmdbClient.getDetail(
-                profile = profile,
-                tmdbId = itemId,
-                apiKey = resolveTmdbKey(),
-                preferredLang = storage.getTmdbLanguage(profile.defaultTmdbLanguage)
-            )
         } ?: return null
 
         // Busca coincidencias únicamente en los proveedores instalados permitidos por este catálogo.
@@ -305,7 +308,7 @@ open class BaseCatalogProvider(
         recs: List<SearchResponse>
     ) {
         response.posterUrl = detail.posterUrl
-        response.backgroundPosterUrl = detail.backdropUrl
+        response.backgroundPosterUrl = detail.backdropUrl ?: detail.posterUrl
         response.logoUrl = detail.logoUrl
         response.year = detail.year
         response.plot = finalPlot
@@ -381,15 +384,12 @@ open class BaseCatalogProvider(
     }
 
     private fun buildItemUrl(id: String): String {
-        return "${ProviderClassifier.CATALOG_URL_SCHEME}${profile.catalogId}/$id"
-    }
-
-    private fun extractItemId(url: String): String? {
-        val prefix = "${ProviderClassifier.CATALOG_URL_SCHEME}${profile.catalogId}/"
-        return when {
-            url.startsWith(prefix) -> url.removePrefix(prefix).trim().ifEmpty { null }
-            url.contains("/") -> url.substringAfterLast("/").trim().ifEmpty { null }
-            else -> url.trim().ifEmpty { null }
+        val cleanId = ProviderClassifier.extractNumericId(id) ?: id.trim()
+        return when (profile.sourceKind) {
+            CatalogSourceKind.ANILIST -> "https://anilist.co/anime/$cleanId"
+            CatalogSourceKind.TMDB_MOVIE -> "https://www.themoviedb.org/movie/$cleanId"
+            CatalogSourceKind.TMDB_TV_ASIAN,
+            CatalogSourceKind.TMDB_TV_GENERAL -> "https://www.themoviedb.org/tv/$cleanId"
         }
     }
 

@@ -170,11 +170,12 @@ class TmdbClient(
         apiKey: String,
         preferredLang: String
     ): CatalogDetail? {
-        if (tmdbId.isBlank() || apiKey.isBlank()) return null
+        val cleanId = ProviderClassifier.extractNumericId(tmdbId) ?: return null
+        if (apiKey.isBlank()) return null
         val isMovie = profile.sourceKind == CatalogSourceKind.TMDB_MOVIE
-        val cacheKey = "tmdb:detail:${profile.catalogId}:$tmdbId:$preferredLang"
+        val cacheKey = "tmdb:detail:${profile.catalogId}:$cleanId:$preferredLang"
         return cache.getOrLoad(cacheKey, cacheTtlMs) {
-            val mediaPath = if (isMovie) "/movie/$tmdbId" else "/tv/$tmdbId"
+            val mediaPath = if (isMovie) "/movie/$cleanId" else "/tv/$cleanId"
             val params = mapOf(
                 "language" to preferredLang,
                 "append_to_response" to "credits,videos,external_ids,recommendations"
@@ -198,7 +199,7 @@ class TmdbClient(
             val episodes = if (isMovie) {
                 emptyList()
             } else {
-                fetchTvEpisodes(tmdbId, primary, apiKey, preferredLang, profile.fallbackTmdbLanguage)
+                fetchTvEpisodes(cleanId, primary, apiKey, preferredLang, profile.fallbackTmdbLanguage)
             }
 
             parseDetail(primary, fallback, isMovie, profile, episodes)
@@ -474,7 +475,7 @@ class TmdbClient(
         val voteAvg = node.path("vote_average").asDouble(0.0)
         val score100 = if (voteAvg > 0.0) (voteAvg * 10.0).toInt().coerceIn(0, 100) else null
         val poster = node.path("poster_path").asTextNull()?.let { "$IMG_W500$it" }
-        val backdrop = node.path("backdrop_path").asTextNull()?.let { "$IMG_W1280$it" }
+        val backdrop = node.path("backdrop_path").asTextNull()?.let { "$IMG_W1280$it" } ?: poster
 
         return CatalogItem(
             id = id.toString(),
@@ -570,14 +571,17 @@ class TmdbClient(
         val isOngoing = status.equals("Returning Series", ignoreCase = true) ||
             status.equals("In Production", ignoreCase = true)
 
+        val poster = node.path("poster_path").asTextNull()?.let { "$IMG_W500$it" }
+        val backdrop = node.path("backdrop_path").asTextNull()?.let { "$IMG_W1280$it" } ?: poster
+
         return CatalogDetail(
             id = id.toString(),
             title = title,
             englishTitle = englishTitle,
             originalTitle = originalTitle,
             altTitles = listOfNotNull(originalTitle, englishTitle).distinct(),
-            posterUrl = node.path("poster_path").asTextNull()?.let { "$IMG_W500$it" },
-            backdropUrl = node.path("backdrop_path").asTextNull()?.let { "$IMG_W1280$it" },
+            posterUrl = poster,
+            backdropUrl = backdrop,
             year = year,
             plot = plot,
             score100 = score100,

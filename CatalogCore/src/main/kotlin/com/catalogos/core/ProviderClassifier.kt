@@ -144,12 +144,14 @@ class ProviderClassifier(
         listInstalledProviders()
     }
 
-    private fun isSelfOrCatalogProvider(api: MainAPI): Boolean {
+    internal fun isSelfOrCatalogProvider(api: MainAPI): Boolean {
         if (api.name.equals(profile.displayName, ignoreCase = true)) return true
-        if (api.mainUrl.startsWith(CATALOG_URL_SCHEME, ignoreCase = true)) return true
         if (api.javaClass.name.startsWith(CATALOG_PACKAGE_PREFIX)) return true
         if (api.providerType == ProviderType.MetaProvider) return true
         if (api is BaseCatalogProvider) return true
+        val lowerUrl = api.mainUrl.lowercase(Locale.ROOT)
+        if (lowerUrl.startsWith(LEGACY_CATALOG_URL_SCHEME)) return true
+        if (CATALOG_DOMAINS.any { domain -> lowerUrl.contains(domain) }) return true
         return false
     }
 
@@ -168,8 +170,29 @@ class ProviderClassifier(
     }
 
     companion object {
-        const val CATALOG_URL_SCHEME = "catalog://"
+        const val LEGACY_CATALOG_URL_SCHEME = "catalog://"
         private const val CATALOG_PACKAGE_PREFIX = "com.catalogos."
+        private val CATALOG_DOMAINS = setOf("anilist.co", "themoviedb.org")
+
+        /**
+         * Extrae de forma tolerante el ID numérico de una URL o referencia de catálogo,
+         * eliminando parámetros de consulta, fragmentos, barras finales y slugs (ej. `12345-titulo`).
+         */
+        fun extractNumericId(raw: String): String? {
+            val cleaned = raw
+                .substringBefore("?")
+                .substringBefore("#")
+                .trim()
+                .trimEnd('/')
+            if (cleaned.isEmpty()) return null
+            val lastSegment = cleaned.substringAfterLast("/").trim()
+            if (lastSegment.all { it.isDigit() } && lastSegment.isNotEmpty()) {
+                return lastSegment
+            }
+            val leadingDigits = Regex("^(\\d+)").find(lastSegment)?.groupValues?.getOrNull(1)
+            if (!leadingDigits.isNullOrEmpty()) return leadingDigits
+            return Regex("(\\d+)(?!.*\\d)").find(cleaned)?.groupValues?.getOrNull(1)
+        }
 
         fun providerKey(api: MainAPI): String {
             val base = api.sourcePlugin?.takeIf { it.isNotBlank() } ?: api.javaClass.name

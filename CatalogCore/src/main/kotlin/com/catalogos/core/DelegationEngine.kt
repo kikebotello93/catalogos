@@ -38,6 +38,7 @@ class DelegationEngine(
         cache.get<List<DelegatedSource>>(cacheKey)?.let { return it }
 
         val allowedProviders = classifier.getAllowedProviders()
+            .filterNot { classifier.isSelfOrCatalogProvider(it) }
         if (allowedProviders.isEmpty()) return emptyList()
 
         val queries = TitleMatcher.buildSearchQueries(detail, maxQueries = 3)
@@ -69,9 +70,11 @@ class DelegationEngine(
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val allowedByKey = classifier.getAllowedProviders()
+        val eligibleProviders = classifier.getAllowedProviders()
+            .filterNot { classifier.isSelfOrCatalogProvider(it) }
+        val allowedByKey = eligibleProviders
             .associateBy { ProviderClassifier.providerKey(it) }
-        val allowedByName = classifier.getAllowedProviders()
+        val allowedByName = eligibleProviders
             .associateBy { ProviderClassifier.normalizeKey(it.name) }
 
         val sourcesToTry = payload.sources.mapNotNull { source ->

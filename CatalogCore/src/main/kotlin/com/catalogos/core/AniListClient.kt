@@ -124,6 +124,7 @@ class AniListClient(
     }
 
     suspend fun getDetail(anilistId: Int): CatalogDetail? {
+        if (anilistId <= 0) return null
         val cacheKey = "anilist:detail:$anilistId"
         return cache.getOrLoad(cacheKey, cacheTtlMs) {
             val gql = """
@@ -182,6 +183,11 @@ class AniListClient(
             if (media.isMissingNode || media.isNull) return@getOrLoad null
             parseDetail(media)
         }
+    }
+
+    suspend fun getDetailFromUrl(urlOrId: String): CatalogDetail? {
+        val id = ProviderClassifier.extractNumericId(urlOrId)?.toIntOrNull() ?: return null
+        return getDetail(id)
     }
 
     private suspend fun fetchUserList(
@@ -366,7 +372,7 @@ class AniListClient(
         val score = node.path("averageScore").asInt(0).takeIf { it > 0 }
         val poster = node.path("coverImage").path("extraLarge").asTextNull()
             ?: node.path("coverImage").path("large").asTextNull()
-        val backdrop = node.path("bannerImage").asTextNull()
+        val backdrop = node.path("bannerImage").asTextNull() ?: poster
 
         return CatalogItem(
             id = id.toString(),
@@ -475,6 +481,10 @@ class AniListClient(
         val year = node.path("seasonYear").asInt(0).takeIf { it > 0 }
             ?: node.path("startDate").path("year").asInt(0).takeIf { it > 0 }
 
+        val poster = node.path("coverImage").path("extraLarge").asTextNull()
+            ?: node.path("coverImage").path("large").asTextNull()
+        val backdrop = node.path("bannerImage").asTextNull() ?: poster
+
         return CatalogDetail(
             id = id.toString(),
             title = displayTitle,
@@ -483,9 +493,8 @@ class AniListClient(
             nativeTitle = native,
             originalTitle = native,
             altTitles = synonyms,
-            posterUrl = node.path("coverImage").path("extraLarge").asTextNull()
-                ?: node.path("coverImage").path("large").asTextNull(),
-            backdropUrl = node.path("bannerImage").asTextNull(),
+            posterUrl = poster,
+            backdropUrl = backdrop,
             year = year,
             plot = plot,
             score100 = node.path("averageScore").asInt(0).takeIf { it > 0 },

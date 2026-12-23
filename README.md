@@ -98,7 +98,7 @@ Gracias a `CatalogCore`, añadir otro catálogo no requiere duplicar código de 
        catalogId = "catalog_donghuas",
        displayName = "Catálogo Donghuas",
        description = "Catálogo de animación china (donghua) vía AniList.",
-       mainUrl = "catalog://catalog_donghuas",
+       mainUrl = "https://anilist.co",
        sourceKind = CatalogSourceKind.ANILIST,
        providerSupportedTypes = setOf(TvType.Anime, TvType.OVA),
        defaultAllowedTypes = setOf(TvType.Anime, TvType.OVA),
