@@ -34,13 +34,25 @@ jobs:
           path: "builds"
 
       - name: Prepare builds branch if missing
-        if: steps.checkout_builds.outcome != 'success'
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE/builds"
-          cd "$GITHUB_WORKSPACE/builds"
-          git init
-          git checkout -b builds
-          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+      run: |
+      mkdir -p "$GITHUB_WORKSPACE/builds"
+      cd "$GITHUB_WORKSPACE/builds"
+      if [ ! -d .git ]; then
+      git init
+      fi
+      REPO_URL="https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+      if git remote get-url origin >/dev/null 2>&1; then
+        git remote set-url origin "$REPO_URL"
+      else
+        git remote add origin "$REPO_URL"
+      fi
+      if git ls-remote --exit-code --heads origin builds >/dev/null 2>&1; then
+        git fetch origin builds
+        git checkout -B builds FETCH_HEAD
+      else
+        git checkout --orphan builds
+        git rm -rf . >/dev/null 2>&1 || true
+      fi
 
       - name: Clean old builds
         run: rm -f "$GITHUB_WORKSPACE/builds/"*.cs3 "$GITHUB_WORKSPACE/builds/plugins.json"
