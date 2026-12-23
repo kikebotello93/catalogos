@@ -89,5 +89,11 @@ data class PlaybackPayload(
     val isMovie: Boolean,
     val season: Int = 1,
     val episode: Int = 1,
-    val sources: List<DelegatedSource> = emptyList()
+    val sources: List<DelegatedSource> = emptyList(),
+    val title: String = "",
+    val englishTitle: String? = null,
+    val romajiTitle: String? = null,
+    val originalTitle: String? = null,
+    val altTitles: List<String> = emptyList(),
+    val year: Int? = null
 )

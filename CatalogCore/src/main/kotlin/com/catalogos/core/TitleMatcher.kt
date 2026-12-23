@@ -141,28 +141,90 @@ object TitleMatcher {
     }
 
     /**
-     * Construye una lista deduplicada de consultas de búsqueda priorizando localizado,
-     * inglés, romaji, original, sinónimos y nativo.
+     * Devuelve `true` si el texto contiene caracteres CJK/Hangul/Kana/Tailandeses y ninguna letra
+     * del alfabeto latino (ej. `"真教育"`, `"재혼 황후"`).
      */
-    fun buildSearchQueries(detail: CatalogDetail, maxQueries: Int = 5): List<String> {
+    fun isOnlyNonLatinScript(input: String): Boolean {
+        var hasNonLatinLetter = false
+        var hasLatinLetter = false
+        var i = 0
+        while (i < input.length) {
+            val cp = input.codePointAt(i)
+            i += Character.charCount(cp)
+            when {
+                isLatinLetter(cp) -> hasLatinLetter = true
+                isAsianScriptCodePoint(cp) -> hasNonLatinLetter = true
+            }
+            if (hasLatinLetter) return false
+        }
+        return hasNonLatinLetter
+    }
+
+    private fun isLatinLetter(cp: Int): Boolean {
+        return (cp in 0x0041..0x005A) || // A-Z
+            (cp in 0x0061..0x007A) ||    // a-z
+            (cp in 0x00C0..0x00FF) ||    // Latin-1 Supplement
+            (cp in 0x0100..0x024F)       // Latin Extended-A/B
+    }
+
+    private fun isAsianScriptCodePoint(cp: Int): Boolean {
+        return (cp in 0xAC00..0xD7AF) || // Hangul Syllables
+            (cp in 0x1100..0x11FF) ||    // Hangul Jamo
+            (cp in 0x3130..0x318F) ||    // Hangul Compatibility Jamo
+            (cp in 0xA960..0xA97F) ||    // Hangul Jamo Extended-A
+            (cp in 0xD7B0..0xD7FF) ||    // Hangul Jamo Extended-B
+            (cp in 0x3040..0x309F) ||    // Hiragana
+            (cp in 0x30A0..0x30FF) ||    // Katakana
+            (cp in 0x31F0..0x31FF) ||    // Katakana Phonetic Extensions
+            (cp in 0x3400..0x4DBF) ||    // CJK Unified Ideographs Extension A
+            (cp in 0x4E00..0x9FFF) ||    // CJK Unified Ideographs
+            (cp in 0xF900..0xFAFF) ||    // CJK Compatibility Ideographs
+            (cp in 0x0E00..0x0E7F)       // Thai
+    }
+
+    /**
+     * Construye una lista deduplicada de consultas de búsqueda priorizando español,
+     * inglés, romaji, original y sinónimos en alfabeto latino.
+     *
+     * Los títulos compuestos exclusivamente por caracteres coreanos/chinos/japoneses se omiten
+     * para proveedores latinos y solo se usan como último recurso si no hay ningún título latino.
+     */
+    fun buildSearchQueries(
+        detail: CatalogDetail,
+        maxQueries: Int = 5,
+        preferLatinScript: Boolean = true
+    ): List<String> {
         val candidates = listOfNotNull(
             detail.title,
             detail.englishTitle,
             detail.romajiTitle,
             detail.originalTitle
-        ) + detail.altTitles.take(3) + listOfNotNull(detail.nativeTitle)
+        ) + detail.altTitles + listOfNotNull(detail.nativeTitle)
 
-        val seen = LinkedHashSet<String>()
-        val result = mutableListOf<String>()
+        val latinSeen = LinkedHashSet<String>()
+        val latinQueries = mutableListOf<String>()
+        val nonLatinSeen = LinkedHashSet<String>()
+        val nonLatinQueries = mutableListOf<String>()
+
         for (raw in candidates) {
             val trimmed = raw.trim()
             if (trimmed.length < 2) continue
             val key = normalizeTitle(trimmed)
-            if (key.isEmpty() || !seen.add(key)) continue
-            result.add(trimmed)
-            if (result.size >= maxQueries) break
+            if (key.isEmpty()) continue
+
+            if (preferLatinScript && isOnlyNonLatinScript(trimmed)) {
+                if (nonLatinSeen.add(key)) {
+                    nonLatinQueries.add(trimmed)
+                }
+            } else {
+                if (latinSeen.add(key)) {
+                    latinQueries.add(trimmed)
+                }
+            }
         }
-        return result
+
+        val ordered = if (latinQueries.isNotEmpty()) latinQueries else nonLatinQueries
+        return ordered.take(maxQueries)
     }
 
     /**

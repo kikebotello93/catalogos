@@ -19,9 +19,9 @@ import com.lagradost.cloudstream3.utils.Qualities
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Collections
 import java.util.Locale
@@ -56,13 +56,16 @@ class DelegationEngine(
      * Busca en paralelo en los proveedores permitidos usando todos los títulos del ítem
      * (localizado, inglés, romaji, original, sinónimos y nativo).
      */
-    suspend fun findMatchingSources(detail: CatalogDetail): List<DelegatedSource> {
+    suspend fun findMatchingSources(
+        detail: CatalogDetail,
+        bypassCache: Boolean = false
+    ): List<DelegatedSource> {
         val allowedProviders = classifier.getAllowedProviders()
             .filterNot { classifier.isSelfOrCatalogProvider(it) }
 
         Log.d(
             TAG,
-            "findMatchingSources(id=${detail.id}, title=\"${detail.title}\", year=${detail.year}, type=${detail.tvType}): " +
+            "findMatchingSources(id=${detail.id}, title=\"${detail.title}\", year=${detail.year}, type=${detail.tvType}, bypassCache=$bypassCache): " +
                 "${allowedProviders.size} proveedores permitidos -> ${allowedProviders.joinToString { it.name }}"
         )
 
@@ -76,21 +79,34 @@ class DelegationEngine(
             .sorted()
             .joinToString(",")
             .hashCode()
-        val cacheKey = "delegated:v2:${detail.id}:$providersHash"
-        cache.get<List<DelegatedSource>>(cacheKey)?.let { cached ->
-            Log.d(TAG, "Caché hit de coincidencias para id=${detail.id}: ${cached.size} candidatos")
-            return cached
+        val cacheKey = "delegated:v3:${detail.id}:$providersHash"
+        if (!bypassCache) {
+            cache.get<List<DelegatedSource>>(cacheKey)?.let { cached ->
+                Log.d(TAG, "Caché hit de coincidencias para id=${detail.id}: ${cached.size} candidatos")
+                return cached
+            }
         }
 
-        val queries = TitleMatcher.buildSearchQueries(detail, maxQueries = MAX_SEARCH_QUERIES)
+        val queries = TitleMatcher.buildSearchQueries(
+            detail = detail,
+            maxQueries = MAX_SEARCH_QUERIES,
+            preferLatinScript = true
+        )
         val targets = TitleMatcher.buildTargetTitles(detail)
-        Log.d(TAG, "Queries para id=${detail.id}: $queries | Targets: $targets")
+        Log.d(TAG, "Queries latinas para id=${detail.id}: $queries | Targets: $targets")
         if (queries.isEmpty() || targets.isEmpty()) return emptyList()
 
-        val allMatches = coroutineScope {
+        val allMatches = supervisorScope {
             allowedProviders.map { provider ->
                 async {
-                    searchSingleProvider(provider, queries, targets, detail)
+                    try {
+                        searchSingleProvider(provider, queries, targets, detail)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "[${provider.name}] Error aislado en búsqueda: ${e.javaClass.simpleName}: ${e.message}")
+                        emptyList()
+                    }
                 }
             }.awaitAll()
         }.flatten()
@@ -117,7 +133,8 @@ class DelegationEngine(
         payload: PlaybackPayload,
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
-        callback: (ExtractorLink) -> Unit
+        callback: (ExtractorLink) -> Unit,
+        fallbackDetailLoader: (suspend (PlaybackPayload) -> CatalogDetail?)? = null
     ): Boolean {
         val eligibleProviders = classifier.getAllowedProviders()
             .filterNot { classifier.isSelfOrCatalogProvider(it) }
@@ -128,24 +145,46 @@ class DelegationEngine(
 
         Log.d(
             TAG,
-            "delegateLoadLinks(item=${payload.itemId}, isMovie=${payload.isMovie}, S${payload.season}E${payload.episode}): " +
+            "delegateLoadLinks(item=${payload.itemId}, title=\"${payload.title}\", isMovie=${payload.isMovie}, S${payload.season}E${payload.episode}): " +
                 "candidatos en payload=${payload.sources.size}, proveedores permitidos=${eligibleProviders.size}"
         )
 
-        // Agrupa candidatos por proveedor para intentar cada candidato en orden dentro de su proveedor
-        // y ejecutar todos los proveedores en paralelo.
-        val groupedByProvider = LinkedHashMap<String, Pair<MainAPI, MutableList<DelegatedSource>>>()
-        for (source in payload.sources.sortedByDescending { it.score }) {
-            val api = allowedByKey[source.providerKey]
-                ?: allowedByName[ProviderClassifier.normalizeKey(source.apiName)]
-            if (api == null) {
-                Log.w(TAG, "Fuente descartada en reproducción: \"${source.apiName}\" ya no está permitida o no está instalada.")
-                continue
+        fun buildGroups(sources: List<DelegatedSource>): LinkedHashMap<String, Pair<MainAPI, MutableList<DelegatedSource>>> {
+            val grouped = LinkedHashMap<String, Pair<MainAPI, MutableList<DelegatedSource>>>()
+            for (source in sources.sortedByDescending { it.score }) {
+                val api = allowedByKey[source.providerKey]
+                    ?: allowedByName[ProviderClassifier.normalizeKey(source.apiName)]
+                if (api == null) {
+                    Log.w(TAG, "Fuente descartada en reproducción: \"${source.apiName}\" ya no está permitida o no está instalada.")
+                    continue
+                }
+                val key = ProviderClassifier.providerKey(api)
+                val entry = grouped.getOrPut(key) { api to mutableListOf() }
+                if (entry.second.none { it.url == source.url }) {
+                    entry.second.add(source)
+                }
             }
-            val key = ProviderClassifier.providerKey(api)
-            val entry = groupedByProvider.getOrPut(key) { api to mutableListOf() }
-            if (entry.second.none { it.url == source.url }) {
-                entry.second.add(source)
+            return grouped
+        }
+
+        var groupedByProvider = buildGroups(payload.sources)
+
+        // Fallback real: si el payload venía sin candidatos válidos, reintentamos la búsqueda
+        // dentro de loadLinks() usando los títulos del payload o recuperando el detalle por itemId.
+        if (groupedByProvider.isEmpty() && eligibleProviders.isNotEmpty() && fallbackDetailLoader != null) {
+            Log.d(TAG, "Payload sin fuentes válidas para item=${payload.itemId}; ejecutando búsqueda de respaldo en loadLinks()...")
+            val fallbackDetail = try {
+                fallbackDetailLoader(payload)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w(TAG, "Error recuperando detalle de respaldo para item=${payload.itemId}: ${e.javaClass.simpleName}: ${e.message}")
+                null
+            }
+            if (fallbackDetail != null) {
+                val retryMatches = findMatchingSources(fallbackDetail, bypassCache = true)
+                Log.d(TAG, "Búsqueda de respaldo en loadLinks() devolvió ${retryMatches.size} candidatos.")
+                groupedByProvider = buildGroups(retryMatches)
             }
         }
 
@@ -160,46 +199,52 @@ class DelegationEngine(
         val firstLinkAtMs = AtomicLong(0L)
         val startedAtMs = System.currentTimeMillis()
 
-        coroutineScope {
+        supervisorScope {
             val jobs = groupedByProvider.values.map { (provider, candidates) ->
                 launch {
-                    loadLinksForProviderCandidates(
-                        provider = provider,
-                        candidates = candidates,
-                        payload = payload,
-                        isCasting = isCasting,
-                        onSubtitle = { sub ->
-                            collectedSubs.add(sub)
-                        },
-                        onLink = { link ->
-                            val (resolved, inferred) = resolveQuality(link)
-                            if (inferred) {
-                                link.quality = resolved
-                            }
-                            val rank = qualityPriorityRank(resolved)
-                            val slowBackup = isSlowOrBackup(link)
-                            val index = arrivalCounter.getAndIncrement()
-                            firstLinkAtMs.compareAndSet(0L, System.currentTimeMillis())
-                            collectedLinks.add(
-                                CollectedLink(
-                                    link = link,
-                                    providerName = provider.name,
-                                    resolvedQuality = resolved,
-                                    inferred = inferred,
-                                    priorityRank = rank,
-                                    isSlowOrBackup = slowBackup,
-                                    arrivalIndex = index
+                    try {
+                        loadLinksForProviderCandidates(
+                            provider = provider,
+                            candidates = candidates,
+                            payload = payload,
+                            isCasting = isCasting,
+                            onSubtitle = { sub ->
+                                collectedSubs.add(sub)
+                            },
+                            onLink = { link ->
+                                val (resolved, inferred) = resolveQuality(link)
+                                if (inferred) {
+                                    link.quality = resolved
+                                }
+                                val rank = qualityPriorityRank(resolved)
+                                val slowBackup = isSlowOrBackup(link)
+                                val index = arrivalCounter.getAndIncrement()
+                                firstLinkAtMs.compareAndSet(0L, System.currentTimeMillis())
+                                collectedLinks.add(
+                                    CollectedLink(
+                                        link = link,
+                                        providerName = provider.name,
+                                        resolvedQuality = resolved,
+                                        inferred = inferred,
+                                        priorityRank = rank,
+                                        isSlowOrBackup = slowBackup,
+                                        arrivalIndex = index
+                                    )
                                 )
-                            )
-                            Log.d(
-                                TAG,
-                                "[${provider.name}] Enlace recolectado #${index + 1}: " +
-                                    "name=\"${link.name}\" source=\"${link.source}\" " +
-                                    "calidad=${qualityLabel(resolved)}${if (inferred) " (inferida)" else ""} " +
-                                    "rank=$rank slow=$slowBackup url=${link.url.take(80)}"
-                            )
-                        }
-                    )
+                                Log.d(
+                                    TAG,
+                                    "[${provider.name}] Enlace recolectado #${index + 1}: " +
+                                        "name=\"${link.name}\" source=\"${link.source}\" " +
+                                        "calidad=${qualityLabel(resolved)}${if (inferred) " (inferida)" else ""} " +
+                                        "rank=$rank slow=$slowBackup url=${link.url.take(80)}"
+                                )
+                            }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "[${provider.name}] Error aislado en loadLinks: ${e.javaClass.simpleName}: ${e.message}")
+                    }
                 }
             }
 
@@ -662,8 +707,8 @@ class DelegationEngine(
         private const val SEARCH_TIMEOUT_MS = 14_000L
         private const val LOAD_TIMEOUT_MS = 15_000L
         private const val LOAD_LINKS_TIMEOUT_MS = 20_000L
-        private const val POST_FIRST_LINK_WAIT_MS = 7_000L
-        private const val GLOBAL_LOAD_LINKS_CAP_MS = 22_000L
+        private const val POST_FIRST_LINK_WAIT_MS = 8_000L
+        private const val GLOBAL_LOAD_LINKS_CAP_MS = 24_000L
         private const val WAIT_POLL_INTERVAL_MS = 150L
         private const val MIN_MATCH_SCORE = 0.50
         private const val EARLY_STOP_SCORE = 0.94

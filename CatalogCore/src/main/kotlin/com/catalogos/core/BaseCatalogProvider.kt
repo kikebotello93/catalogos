@@ -198,7 +198,13 @@ open class BaseCatalogProvider(
                         catalogId = profile.catalogId,
                         itemId = detail.id,
                         isMovie = true,
-                        sources = matches
+                        sources = matches,
+                        title = detail.title,
+                        englishTitle = detail.englishTitle,
+                        romajiTitle = detail.romajiTitle,
+                        originalTitle = detail.originalTitle,
+                        altTitles = detail.altTitles,
+                        year = detail.year
                     )
                 )
                 newMovieLoadResponse(
@@ -219,7 +225,13 @@ open class BaseCatalogProvider(
                             isMovie = false,
                             season = ep.season,
                             episode = ep.number,
-                            sources = matches
+                            sources = matches,
+                            title = detail.title,
+                            englishTitle = detail.englishTitle,
+                            romajiTitle = detail.romajiTitle,
+                            originalTitle = detail.originalTitle,
+                            altTitles = detail.altTitles,
+                            year = detail.year
                         )
                     )
                     newEpisode(url = payload, fix = false, initializer = {
@@ -259,7 +271,13 @@ open class BaseCatalogProvider(
                             isMovie = false,
                             season = ep.season,
                             episode = ep.number,
-                            sources = matches
+                            sources = matches,
+                            title = detail.title,
+                            englishTitle = detail.englishTitle,
+                            romajiTitle = detail.romajiTitle,
+                            originalTitle = detail.originalTitle,
+                            altTitles = detail.altTitles,
+                            year = detail.year
                         )
                     )
                     newEpisode(url = payload, fix = false, initializer = {
@@ -298,14 +316,48 @@ open class BaseCatalogProvider(
         }
         Log.d(
             TAG,
-            "[${profile.catalogId}] loadLinks() payload ok: item=${payload.itemId}, isMovie=${payload.isMovie}, S${payload.season}E${payload.episode}, fuentes=${payload.sources.size}"
+            "[${profile.catalogId}] loadLinks() payload ok: item=${payload.itemId}, title=\"${payload.title}\", " +
+                "isMovie=${payload.isMovie}, S${payload.season}E${payload.episode}, fuentes=${payload.sources.size}"
         )
         return delegationEngine.delegateLoadLinks(
             payload = payload,
             isCasting = isCasting,
             subtitleCallback = subtitleCallback,
-            callback = callback
+            callback = callback,
+            fallbackDetailLoader = { p -> resolveDetailForFallback(p) }
         )
+    }
+
+    private suspend fun resolveDetailForFallback(payload: PlaybackPayload): CatalogDetail? {
+        if (payload.title.isNotBlank()) {
+            val tvType = when {
+                payload.isMovie -> if (profile.sourceKind == CatalogSourceKind.ANILIST) TvType.AnimeMovie else TvType.Movie
+                profile.sourceKind == CatalogSourceKind.ANILIST -> TvType.Anime
+                profile.sourceKind == CatalogSourceKind.TMDB_TV_ASIAN -> TvType.AsianDrama
+                else -> TvType.TvSeries
+            }
+            return CatalogDetail(
+                id = payload.itemId,
+                title = payload.title,
+                englishTitle = payload.englishTitle,
+                romajiTitle = payload.romajiTitle,
+                originalTitle = payload.originalTitle,
+                altTitles = payload.altTitles,
+                year = payload.year,
+                isMovie = payload.isMovie,
+                tvType = tvType
+            )
+        }
+        Log.d(TAG, "[${profile.catalogId}] Payload sin título; recuperando detalle por itemId=${payload.itemId}")
+        return when (profile.sourceKind) {
+            CatalogSourceKind.ANILIST -> aniListClient.getDetailFromUrl(payload.itemId)
+            else -> tmdbClient.getDetail(
+                profile = profile,
+                tmdbId = payload.itemId,
+                apiKey = resolveTmdbKey(),
+                preferredLang = storage.getTmdbLanguage(profile.defaultTmdbLanguage)
+            )
+        }
     }
 
     fun clearCache() {
