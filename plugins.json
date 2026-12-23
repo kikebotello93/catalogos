@@ -1,0 +1,81 @@
+[
+    {
+        "fileHash": "sha256-61e37a2e2578d79dca5d3b1367efc2ea5c69f4013d37e36e80aad17aabd8f0b4",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/kikebotello93/catalogos",
+        "fileSize": 151606,
+        "status": 1,
+        "language": "es",
+        "authors": [
+            "CatalogosCloudStream"
+        ],
+        "tvTypes": [
+            "Anime",
+            "AnimeMovie",
+            "OVA"
+        ],
+        "version": 6,
+        "internalName": "CatalogoAnime",
+        "description": "Cat\u00e1logo tem\u00e1tico de anime v\u00eda AniList GraphQL. Delega b\u00fasqueda y reproducci\u00f3n a tus proveedores permitidos.",
+        "url": "https://raw.githubusercontent.com/kikebotello93/catalogos/builds/CatalogoAnime.cs3",
+        "name": "CatalogoAnime"
+    },
+    {
+        "fileHash": "sha256-9e1e2f225de01b1d9c9f4889830447cde0be86003ee9cc4d7a2a91b67544ce6f",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/kikebotello93/catalogos",
+        "fileSize": 151603,
+        "status": 1,
+        "language": "es",
+        "authors": [
+            "CatalogosCloudStream"
+        ],
+        "tvTypes": [
+            "AsianDrama",
+            "TvSeries"
+        ],
+        "version": 8,
+        "internalName": "CatalogoDoramas",
+        "description": "Cat\u00e1logo tem\u00e1tico de doramas asi\u00e1ticos (ko, ja, zh, th) v\u00eda TMDB sin animaci\u00f3n. Delega reproducci\u00f3n a tus proveedores permitidos.",
+        "url": "https://raw.githubusercontent.com/kikebotello93/catalogos/builds/CatalogoDoramas.cs3",
+        "name": "CatalogoDoramas"
+    },
+    {
+        "fileHash": "sha256-cb7af62e8cbec937639f9ae528037881b92201ee8c40e655db53cec0985a5a0d",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/kikebotello93/catalogos",
+        "fileSize": 151607,
+        "status": 1,
+        "language": "es",
+        "authors": [
+            "CatalogosCloudStream"
+        ],
+        "tvTypes": [
+            "Movie"
+        ],
+        "version": 6,
+        "internalName": "CatalogoPeliculas",
+        "description": "Cat\u00e1logo tem\u00e1tico de pel\u00edculas v\u00eda TMDB (sin animaci\u00f3n por defecto). Delega reproducci\u00f3n a tus proveedores permitidos.",
+        "url": "https://raw.githubusercontent.com/kikebotello93/catalogos/builds/CatalogoPeliculas.cs3",
+        "name": "CatalogoPeliculas"
+    },
+    {
+        "fileHash": "sha256-6ed413106a178242e07efc515e72f903f7909db91681958d2971e3f6f3009836",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/kikebotello93/catalogos",
+        "fileSize": 151632,
+        "status": 1,
+        "language": "es",
+        "authors": [
+            "CatalogosCloudStream"
+        ],
+        "tvTypes": [
+            "TvSeries"
+        ],
+        "version": 6,
+        "internalName": "CatalogoSeries",
+        "description": "Cat\u00e1logo tem\u00e1tico de series v\u00eda TMDB (sin animaci\u00f3n ni idiomas asi\u00e1ticos de doramas). Delega reproducci\u00f3n a tus proveedores permitidos.",
+        "url": "https://raw.githubusercontent.com/kikebotello93/catalogos/builds/CatalogoSeries.cs3",
+        "name": "CatalogoSeries"
+    }
+]
