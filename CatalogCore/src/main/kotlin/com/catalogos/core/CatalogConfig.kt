@@ -53,6 +53,14 @@ data class CatalogProfile(
     val maxDynamicGenres: Int = 10,
     /** Idiomas originales (ISO 639-1) para consultas separadas (TMDB Doramas). */
     val separateOriginalLanguages: List<String> = emptyList(),
+    /** Idiomas originales habilitados por defecto (ej. solo ["ko"] en Doramas). */
+    val defaultEnabledOriginalLanguages: List<String> = separateOriginalLanguages,
+    /** Permite activar/desactivar países asiáticos (ko, zh, ja, th) en ajustes. */
+    val allowAsianCountryFilters: Boolean = false,
+    /** Popularidad mínima de TMDB para filtrar títulos sin distribución latina. */
+    val defaultMinPopularity: Double = 0.0,
+    /** Votos mínimos de TMDB en discover (excepto top_rated que usa su propio umbral). */
+    val defaultMinVoteCount: Int = 0,
     /** Idiomas originales excluidos en cliente (TMDB Series). */
     val excludedOriginalLanguages: Set<String> = emptySet(),
     /** Excluir género TMDB 16 (Animación) por defecto. */

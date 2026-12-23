@@ -76,6 +76,10 @@ object DefaultCatalogProfiles {
         loadDynamicGenres = true,
         maxDynamicGenres = 10,
         separateOriginalLanguages = listOf("ko", "ja", "zh", "th"),
+        defaultEnabledOriginalLanguages = listOf("ko"),
+        allowAsianCountryFilters = true,
+        defaultMinPopularity = 5.0,
+        defaultMinVoteCount = 5,
         excludeTmdbAnimationByDefault = true,
         requiresTmdbKey = true
     )

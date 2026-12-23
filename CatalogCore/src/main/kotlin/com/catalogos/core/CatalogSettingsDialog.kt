@@ -55,6 +55,8 @@ object CatalogSettingsDialog {
         var tmdbKeyInput: EditText? = null
         var tmdbLangInput: EditText? = null
         var westernAnimSwitch: Switch? = null
+        val countryCheckboxes = linkedMapOf<String, CheckBox>()
+        var minPopularityInput: EditText? = null
 
         if (profile.supportsAniListUsername) {
             root.addView(sectionLabel(context, "AniList (opcional, sin sesión ni tokens)"))
@@ -104,6 +106,39 @@ object CatalogSettingsDialog {
                 setPadding(0, dp(8), 0, dp(4))
             }
             root.addView(westernAnimSwitch)
+        }
+
+        if (profile.allowAsianCountryFilters) {
+            root.addView(sectionLabel(context, "Países de doramas (TMDB)"))
+            val enabledLangs = storage.getEnabledLanguages(profile.defaultEnabledOriginalLanguages).toSet()
+            val countries = listOf(
+                "ko" to "Corea del Sur (ko)",
+                "zh" to "China (zh)",
+                "ja" to "Japón (ja)",
+                "th" to "Tailandia (th)"
+            )
+            for ((code, label) in countries) {
+                val cb = CheckBox(context).apply {
+                    text = label
+                    isChecked = enabledLangs.contains(code)
+                }
+                countryCheckboxes[code] = cb
+                root.addView(cb)
+            }
+            root.addView(
+                helperText(
+                    context,
+                    "Solo Corea está activado por defecto para priorizar dramas disponibles en proveedores latinos."
+                )
+            )
+
+            minPopularityInput = EditText(context).apply {
+                hint = "Popularidad mínima en TMDB (0 = sin filtro)"
+                inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                setText(storage.getMinPopularity(profile.defaultMinPopularity).toString())
+                isSingleLine = true
+            }
+            root.addView(minPopularityInput)
         }
 
         // --- Capa 2: Alias editables ---
@@ -305,6 +340,24 @@ object CatalogSettingsDialog {
                     storage.setTmdbLanguage(v.ifEmpty { profile.defaultTmdbLanguage })
                 }
                 westernAnimSwitch?.let { storage.setIncludeWesternAnimation(it.isChecked) }
+
+                if (countryCheckboxes.isNotEmpty()) {
+                    val selected = countryCheckboxes.filterValues { it.isChecked }.keys.toList()
+                    if (selected.isEmpty()) {
+                        storage.setEnabledLanguages(profile.defaultEnabledOriginalLanguages)
+                        Toast.makeText(
+                            context,
+                            "Debes dejar al menos un país; se restauró ${profile.defaultEnabledOriginalLanguages.joinToString()}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        storage.setEnabledLanguages(selected)
+                    }
+                }
+                minPopularityInput?.let { input ->
+                    val value = input.text.toString().trim().toDoubleOrNull() ?: profile.defaultMinPopularity
+                    storage.setMinPopularity(value)
+                }
 
                 val aliases = aliasesInput.text.toString()
                     .split(",", "\n", ";")

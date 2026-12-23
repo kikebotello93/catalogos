@@ -120,7 +120,9 @@ open class BaseCatalogProvider(
                 page = page,
                 apiKey = resolveTmdbKey(),
                 preferredLang = storage.getTmdbLanguage(profile.defaultTmdbLanguage),
-                includeWesternAnimation = storage.getIncludeWesternAnimation()
+                includeWesternAnimation = storage.getIncludeWesternAnimation(),
+                enabledLanguages = storage.getEnabledLanguages(profile.defaultEnabledOriginalLanguages),
+                minPopularity = storage.getMinPopularity(profile.defaultMinPopularity)
             )
         }
 
@@ -147,7 +149,8 @@ open class BaseCatalogProvider(
                 page = 1,
                 apiKey = resolveTmdbKey(),
                 preferredLang = storage.getTmdbLanguage(profile.defaultTmdbLanguage),
-                includeWesternAnimation = storage.getIncludeWesternAnimation()
+                includeWesternAnimation = storage.getIncludeWesternAnimation(),
+                enabledLanguages = storage.getEnabledLanguages(profile.defaultEnabledOriginalLanguages)
             )
         }
         return pageResult.items.map { it.toSearchResponse() }
@@ -175,8 +178,8 @@ open class BaseCatalogProvider(
         val sourcesBanner = if (matches.isEmpty()) {
             "\n\n[Fuentes delegadas: sin coincidencias en proveedores permitidos]"
         } else {
-            val names = matches.joinToString(", ") { it.apiName }
-            "\n\n[Fuentes delegadas (${matches.size}): $names]"
+            val names = matches.map { it.apiName }.distinct().joinToString(", ")
+            "\n\n[Fuentes delegadas (${matches.map { it.apiName }.distinct().size}): $names]"
         }
         val finalPlot = (detail.plot ?: "").trim() + sourcesBanner
 

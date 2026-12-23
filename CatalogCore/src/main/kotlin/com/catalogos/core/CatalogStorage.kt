@@ -97,6 +97,29 @@ class CatalogStorage(
         prefs()?.edit()?.putBoolean(KEY_INCLUDE_WESTERN_ANIMATION, include)?.apply()
     }
 
+    fun getEnabledLanguages(defaultLanguages: List<String>): List<String> {
+        val raw = prefs()?.getString(KEY_ENABLED_LANGUAGES, null) ?: return defaultLanguages
+        val parsed = raw.split(",")
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        return if (parsed.isNotEmpty()) parsed else defaultLanguages
+    }
+
+    fun setEnabledLanguages(languages: List<String>) {
+        val cleaned = languages.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+        prefs()?.edit()?.putString(KEY_ENABLED_LANGUAGES, cleaned.joinToString(","))?.apply()
+    }
+
+    fun getMinPopularity(defaultValue: Double): Double {
+        val raw = prefs()?.getString(KEY_MIN_POPULARITY, null) ?: return defaultValue
+        return raw.toDoubleOrNull()?.coerceAtLeast(0.0) ?: defaultValue
+    }
+
+    fun setMinPopularity(value: Double) {
+        prefs()?.edit()?.putString(KEY_MIN_POPULARITY, value.coerceAtLeast(0.0).toString())?.apply()
+    }
+
     /**
      * Reinicia únicamente la selección de fuentes de este catálogo sin afectar a otros.
      */
@@ -156,6 +179,8 @@ class CatalogStorage(
         private const val KEY_TMDB_API_KEY = "tmdb_api_key"
         private const val KEY_TMDB_LANGUAGE = "tmdb_language"
         private const val KEY_INCLUDE_WESTERN_ANIMATION = "include_western_animation"
+        private const val KEY_ENABLED_LANGUAGES = "enabled_languages"
+        private const val KEY_MIN_POPULARITY = "min_popularity"
 
         private fun sanitizeId(id: String): String {
             return id.lowercase().replace(Regex("[^a-z0-9_]+"), "_")

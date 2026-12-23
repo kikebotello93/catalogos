@@ -13,6 +13,24 @@ object TitleMatcher {
     private val nonWordRegex = Regex("""[^\p{L}\p{N}\s]+""")
     private val multiSpaceRegex = Regex("""\s+""")
 
+    // Patrones de basura frecuentes en buscadores de proveedores latinos.
+    private val singleEpisodePatterns = listOf(
+        Regex("""(?<!\d)\d{1,2}\s*x\s*\d{1,3}(?!\d)"""),
+        Regex("""\b(?:episodio|episode|capitulo|cap|ep)\s*#?\s*\d+\b""")
+    )
+    private val listOrIndexPatterns = listOf(
+        Regex("""\blista\s+de\b"""),
+        Regex("""\bcatalogo\s+de\b"""),
+        Regex("""\bdirectorio\s+de\b"""),
+        Regex("""\btodos\s+los\s+(?:doramas|dramas|animes|episodios|capitulos)\b"""),
+        Regex("""\bindice\s+de\b""")
+    )
+    private val episodeExtractPatterns = listOf(
+        Regex("""(?<!\d)\d{1,2}\s*x\s*(\d{1,3})(?!\d)"""),
+        Regex("""\b(?:episodio|episode|capitulo|cap|ep)\s*#?\s*(\d{1,4})\b"""),
+        Regex("""(?:^|\s)(\d{1,3})$""")
+    )
+
     // Equivalencias de temporada habituales en proveedores latinos e ingleses.
     private val seasonPatterns = listOf(
         Regex("""\b(\d+)\s*(?:st|nd|rd|th)\s+season\b"""),
@@ -28,6 +46,35 @@ object TitleMatcher {
         "movie", "temporada", "temp", "season", "capitulo", "capitulos", "episodio",
         "episodios", "cour", "parte", "part", "uncensored", "remastered", "extended"
     )
+
+    /**
+     * Devuelve el motivo si el resultado de búsqueda parece basura (episodio suelto o lista/índice),
+     * o `null` si es un candidato válido.
+     */
+    fun junkReason(candidateTitle: String): String? {
+        val rawLower = stripAccents(candidateTitle).lowercase(Locale.ROOT).trim()
+        if (rawLower.isEmpty()) return "titulo_vacio"
+        for (pattern in listOrIndexPatterns) {
+            if (pattern.containsMatchIn(rawLower)) return "lista_o_indice"
+        }
+        for (pattern in singleEpisodePatterns) {
+            if (pattern.containsMatchIn(rawLower)) return "episodio_suelto"
+        }
+        return null
+    }
+
+    /**
+     * Intenta extraer el número de episodio desde el nombre cuando el scraper omite `Episode.episode`.
+     */
+    fun extractEpisodeNumberFromName(name: String): Int? {
+        val clean = stripAccents(name).lowercase(Locale.ROOT).trim()
+        if (clean.isEmpty()) return null
+        for (pattern in episodeExtractPatterns) {
+            val value = pattern.find(clean)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (value != null && value > 0) return value
+        }
+        return null
+    }
 
     /**
      * Calcula una puntuación de 0.0 a 1.0 indicando qué tan bien coincide [candidateTitle]
@@ -80,7 +127,7 @@ object TitleMatcher {
 
         if (best <= 0.0) return 0.0
 
-        // Ajuste tolerante por año de estreno (±1 año sin penalización).
+        // Ajuste tolerante por año de estreno (±1 año sin penalización; sin año es neutro).
         val resolvedCandidateYear = candidateYear ?: extractYear(candidateTitle)
         if (targetYear != null && resolvedCandidateYear != null) {
             best += when {
@@ -94,16 +141,16 @@ object TitleMatcher {
     }
 
     /**
-     * Construye una lista deduplicada de consultas de búsqueda priorizando romaji, inglés,
-     * título principal, original, sinónimos y japonés/nativo.
+     * Construye una lista deduplicada de consultas de búsqueda priorizando localizado,
+     * inglés, romaji, original, sinónimos y nativo.
      */
     fun buildSearchQueries(detail: CatalogDetail, maxQueries: Int = 5): List<String> {
         val candidates = listOfNotNull(
-            detail.romajiTitle,
-            detail.englishTitle,
             detail.title,
+            detail.englishTitle,
+            detail.romajiTitle,
             detail.originalTitle
-        ) + detail.altTitles.take(2) + listOfNotNull(detail.nativeTitle)
+        ) + detail.altTitles.take(3) + listOfNotNull(detail.nativeTitle)
 
         val seen = LinkedHashSet<String>()
         val result = mutableListOf<String>()
@@ -137,8 +184,7 @@ object TitleMatcher {
 
     fun normalizeTitle(input: String): String {
         val withoutYear = input.replace(yearRegex, " ")
-        val decomposed = Normalizer.normalize(withoutYear, Normalizer.Form.NFD)
-        var text = diacriticsRegex.replace(decomposed, "")
+        var text = stripAccents(withoutYear)
             .lowercase(Locale.ROOT)
             .replace(nonWordRegex, " ")
             .replace(multiSpaceRegex, " ")
@@ -156,6 +202,11 @@ object TitleMatcher {
 
     fun extractYear(input: String): Int? {
         return yearRegex.find(input)?.value?.filter { it.isDigit() }?.toIntOrNull()
+    }
+
+    private fun stripAccents(input: String): String {
+        val decomposed = Normalizer.normalize(input, Normalizer.Form.NFD)
+        return diacriticsRegex.replace(decomposed, "")
     }
 
     private fun tokenize(normalized: String): Set<String> {
