@@ -13,6 +13,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+class TmdbCredential(val value: String, val isBearer: Boolean)
+
 /**
  * Cliente REST para TMDB v3 (`https://api.themoviedb.org/3`).
  *
@@ -31,12 +33,12 @@ class TmdbClient(
 ) {
     suspend fun getGenres(
         isMovie: Boolean,
-        apiKey: String,
+        apiKey: TmdbCredential,
         preferredLang: String,
         fallbackLang: String,
         excludeAnimation: Boolean
     ): List<CatalogGenre> {
-        if (apiKey.isBlank()) return emptyList()
+        if (apiKey.value.isBlank()) return emptyList()
         val mediaType = if (isMovie) "movie" else "tv"
         val key = "tmdb:genres:$mediaType:$preferredLang:$excludeAnimation"
         return cache.getOrLoad(key, cacheTtlMs * 8) {
@@ -62,13 +64,13 @@ class TmdbClient(
         profile: CatalogProfile,
         queryKey: String,
         page: Int,
-        apiKey: String,
+        apiKey: TmdbCredential,
         preferredLang: String,
         includeWesternAnimation: Boolean,
         enabledLanguages: List<String> = profile.defaultEnabledOriginalLanguages,
         minPopularity: Double = profile.defaultMinPopularity
     ): CatalogPage {
-        if (apiKey.isBlank()) return CatalogPage(emptyList(), false)
+        if (apiKey.value.isBlank()) return CatalogPage(emptyList(), false)
         val langKey = enabledLanguages.sorted().joinToString(",")
         val cacheKey = "tmdb:section:${profile.catalogId}:$queryKey:$page:$preferredLang:$includeWesternAnimation:$langKey:$minPopularity"
         return cache.getOrLoad(cacheKey, cacheTtlMs) {
@@ -124,13 +126,13 @@ class TmdbClient(
         profile: CatalogProfile,
         queryText: String,
         page: Int,
-        apiKey: String,
+        apiKey: TmdbCredential,
         preferredLang: String,
         includeWesternAnimation: Boolean,
         enabledLanguages: List<String> = profile.separateOriginalLanguages
     ): CatalogPage {
         val clean = queryText.trim()
-        if (clean.isEmpty() || apiKey.isBlank()) return CatalogPage(emptyList(), false)
+        if (clean.isEmpty() || apiKey.value.isBlank()) return CatalogPage(emptyList(), false)
         val allowedAsianLangs = enabledLanguages.map { it.lowercase(Locale.ROOT) }.toSet()
         val cacheKey = "tmdb:search:${profile.catalogId}:${clean.lowercase(Locale.ROOT)}:$page:$preferredLang:${allowedAsianLangs.sorted().joinToString(",")}"
         return cache.getOrLoad(cacheKey, cacheTtlMs) {
@@ -181,11 +183,11 @@ class TmdbClient(
     suspend fun getDetail(
         profile: CatalogProfile,
         tmdbId: String,
-        apiKey: String,
+        apiKey: TmdbCredential,
         preferredLang: String
     ): CatalogDetail? {
         val cleanId = ProviderClassifier.extractNumericId(tmdbId) ?: return null
-        if (apiKey.isBlank()) return null
+        if (apiKey.value.isBlank()) return null
         val isMovie = profile.sourceKind == CatalogSourceKind.TMDB_MOVIE
         val cacheKey = "tmdb:detail:${profile.catalogId}:$cleanId:$preferredLang"
         return cache.getOrLoad(cacheKey, cacheTtlMs) {
@@ -225,7 +227,7 @@ class TmdbClient(
         queryKey: String,
         genreId: String?,
         page: Int,
-        apiKey: String,
+        apiKey: TmdbCredential,
         preferredLang: String,
         excludeAnimation: Boolean,
         enabledLanguages: List<String>,
@@ -291,7 +293,7 @@ class TmdbClient(
         queryKey: String,
         genreId: String?,
         page: Int,
-        apiKey: String,
+        apiKey: TmdbCredential,
         preferredLang: String,
         fallbackLang: String,
         excludeAnimation: Boolean,
@@ -341,7 +343,7 @@ class TmdbClient(
         queryKey: String,
         genreId: String?,
         page: Int,
-        apiKey: String,
+        apiKey: TmdbCredential,
         preferredLang: String,
         excludeAnimation: Boolean,
         originalLanguage: String?,
@@ -414,7 +416,7 @@ class TmdbClient(
     private suspend fun fetchTvEpisodes(
         tmdbId: String,
         tvNode: JsonNode,
-        apiKey: String,
+        apiKey: TmdbCredential,
         preferredLang: String,
         fallbackLang: String
     ): List<CatalogEpisode> {
@@ -664,14 +666,14 @@ class TmdbClient(
     private suspend fun getJson(
         path: String,
         params: Map<String, String>,
-        apiKey: String
+        apiKey: TmdbCredential
     ): JsonNode? {
         return try {
-            val isBearer = apiKey.startsWith("eyJ") || apiKey.length > 60
+            val isBearer = apiKey.isBearer
             val finalParams = linkedMapOf<String, String>()
             finalParams.putAll(params)
             if (!isBearer) {
-                finalParams["api_key"] = apiKey
+                finalParams["api_key"] = apiKey.value
             }
             val queryString = finalParams.entries.joinToString("&") { (k, v) ->
                 "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
@@ -679,7 +681,7 @@ class TmdbClient(
             val url = "$TMDB_BASE_URL$path?$queryString"
             val headers = if (isBearer) {
                 mapOf(
-                    "Authorization" to "Bearer $apiKey",
+                    "Authorization" to "Bearer ${apiKey.value}",
                     "Accept" to "application/json"
                 )
             } else {
@@ -687,12 +689,12 @@ class TmdbClient(
             }
             val response = app.get(url, headers = headers)
             if (response.code !in 200..299) {
-                Log.w(BaseCatalogProvider.TAG, "TMDB HTTP ${response.code} en $path: ${response.text.take(200)}")
+                Log.w(BaseCatalogProvider.TAG, "TMDB HTTP ${response.code} en $path")
                 return null
             }
             mapper.readTree(response.text)
         } catch (e: Throwable) {
-            Log.e(BaseCatalogProvider.TAG, "TMDB getJson error en $path: ${e.javaClass.simpleName}: ${e.message}", e)
+            Log.e(BaseCatalogProvider.TAG, "TMDB getJson error en $path: ${e.javaClass.simpleName}")
             null
         }
     }

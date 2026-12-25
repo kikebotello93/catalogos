@@ -9,7 +9,7 @@ import com.lagradost.cloudstream3.CloudStreamApp
  *
  * Cada catálogo utiliza su propio archivo de SharedPreferences (`catalog_core_<catalogId>`),
  * evitando cualquier bloqueo o configuración global que afecte a los demás catálogos.
- * No accede a AccountManager ni a almacenes internos de tokens de la app huésped.
+ * La clave compartida por Prisma solo se lee para las peticiones, nunca para el formulario.
  */
 class CatalogStorage(
     private val catalogId: String,
@@ -17,9 +17,9 @@ class CatalogStorage(
 ) {
     private val prefsName: String = "catalog_core_${sanitizeId(catalogId)}"
 
-    private fun prefs(): SharedPreferences? {
+    private fun prefs(name: String = prefsName): SharedPreferences? {
         val ctx = contextProvider() ?: return null
-        return ctx.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        return (ctx.applicationContext ?: ctx).getSharedPreferences(name, Context.MODE_PRIVATE)
     }
 
     fun getAllowedProviderKeys(): Set<String> {
@@ -69,6 +69,20 @@ class CatalogStorage(
 
     fun setAniListUsername(username: String) {
         prefs()?.edit()?.putString(KEY_ANILIST_USERNAME, username.trim())?.apply()
+    }
+
+    fun resolveTmdbKey(buildDefault: String): TmdbCredential {
+        val prismaKey = try {
+            prefs("prisma_secrets")?.getString("prisma_tmdb_token", null)?.trim()
+        } catch (_: ClassCastException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+        if (!prismaKey.isNullOrEmpty()) return TmdbCredential(prismaKey, isBearer = false)
+
+        val fallback = getTmdbApiKey(buildDefault)
+        return TmdbCredential(fallback, isBearer = fallback.startsWith("eyJ") || fallback.length > 60)
     }
 
     fun getTmdbApiKey(buildDefault: String = ""): String {

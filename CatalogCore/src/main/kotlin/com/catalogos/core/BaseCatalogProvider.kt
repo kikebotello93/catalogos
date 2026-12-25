@@ -414,15 +414,15 @@ open class BaseCatalogProvider(
     }
 
     private fun ensureApiKeyIfNeeded() {
-        if (profile.requiresTmdbKey && resolveTmdbKey().isBlank()) {
+        if (profile.requiresTmdbKey && resolveTmdbKey().value.isBlank()) {
             throw ErrorLoadingException(
                 "Configura tu TMDB API Key (v3 o token v4) en los ajustes de \"${profile.displayName}\"."
             )
         }
     }
 
-    private fun resolveTmdbKey(): String {
-        return storage.getTmdbApiKey(buildDefault = defaultTmdbKey)
+    private fun resolveTmdbKey(): TmdbCredential {
+        return storage.resolveTmdbKey(buildDefault = defaultTmdbKey)
     }
 
     private fun CatalogItem.toSearchResponse(): SearchResponse {

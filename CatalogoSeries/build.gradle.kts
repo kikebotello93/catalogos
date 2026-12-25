@@ -1,4 +1,4 @@
-version = 1
+version = 2
 
 cloudstream {
     description = "Catálogo temático de series vía TMDB (sin animación ni idiomas asiáticos de doramas). Delega reproducción a tus proveedores permitidos."
