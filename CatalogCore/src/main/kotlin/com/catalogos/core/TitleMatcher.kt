@@ -1,5 +1,6 @@
 package com.catalogos.core
 
+import com.lagradost.cloudstream3.TvType
 import java.text.Normalizer
 import java.util.Locale
 
@@ -8,7 +9,8 @@ import java.util.Locale
  * japonés, español u original) y resultados devueltos por proveedores externos latinos o globales.
  */
 object TitleMatcher {
-    private val yearRegex = Regex("""\((\d{4})\)|\b(19|20)\d{2}\b""")
+    private val yearRegex = Regex("""\b(?:19|20)\d{2}$""")
+    private val suffix = Regex("""\s+(?:(?:sub|audio|doblado|dub)\s+)?(?:sub|subbed|subtitulado|espanol|esp|lat|latino|castellano|dual|dub|dubbed|hd|fhd|uhd|1080p|720p|4k|online)$""")
     private val diacriticsRegex = Regex("""\p{InCombiningDiacriticalMarks}+""")
     private val nonWordRegex = Regex("""[^\p{L}\p{N}\s]+""")
     private val multiSpaceRegex = Regex("""\s+""")
@@ -25,26 +27,15 @@ object TitleMatcher {
         Regex("""\btodos\s+los\s+(?:doramas|dramas|animes|episodios|capitulos)\b"""),
         Regex("""\bindice\s+de\b""")
     )
-    private val episodeExtractPatterns = listOf(
-        Regex("""(?<!\d)\d{1,2}\s*x\s*(\d{1,3})(?!\d)"""),
-        Regex("""\b(?:episodio|episode|capitulo|cap|ep)\s*#?\s*(\d{1,4})\b"""),
-        Regex("""(?:^|\s)(\d{1,3})$""")
-    )
+    private val numberedEpisode = Regex("""\b(?:s|t)?(\d{1,2})\s*[:.\- ]?\s*(?:x|e|ep)\s*(\d{1,4})\b""")
+    private val episodeLabel = Regex("""\b(?:episodio|episode|capitulo|cap|ep|e)\.?\s*#?\s*(\d{1,4})\b""")
+    private val seasonLabel = Regex("""\b(?:temporada|season|t|s)\s*(\d{1,2})\b""")
 
     // Equivalencias de temporada habituales en proveedores latinos e ingleses.
     private val seasonPatterns = listOf(
         Regex("""\b(\d+)\s*(?:st|nd|rd|th)\s+season\b"""),
         Regex("""\b(?:temporada|temp|season|part|parte)\s*(\d+)\b"""),
         Regex("""\bs(\d{1,2})\b""")
-    )
-
-    private val noiseTokens = setOf(
-        "sub", "espanol", "esp", "lat", "latino", "castellano", "cast", "audio", "dual",
-        "multi", "hd", "fhd", "uhd", "1080p", "720p", "4k", "dub", "dubbed", "subbed",
-        "online", "completa", "pelicula", "peliculas", "serie", "series", "anime",
-        "ova", "ona", "special", "especial", "ver", "gratis", "descargar", "the",
-        "movie", "temporada", "temp", "season", "capitulo", "capitulos", "episodio",
-        "episodios", "cour", "parte", "part", "uncensored", "remastered", "extended"
     )
 
     /**
@@ -66,98 +57,30 @@ object TitleMatcher {
     /**
      * Intenta extraer el número de episodio desde el nombre cuando el scraper omite `Episode.episode`.
      */
-    fun extractEpisodeNumberFromName(name: String): Int? {
+    fun episodeNumbers(name: String): Pair<Int?, Int?> {
         val clean = stripAccents(name).lowercase(Locale.ROOT).trim()
-        if (clean.isEmpty()) return null
-        for (pattern in episodeExtractPatterns) {
-            val value = pattern.find(clean)?.groupValues?.getOrNull(1)?.toIntOrNull()
-            if (value != null && value > 0) return value
-        }
-        return null
+        val pair = numberedEpisode.find(clean)
+        val season = (pair?.groupValues?.get(1) ?: seasonLabel.find(clean)?.groupValues?.get(1))?.toIntOrNull()
+        val episode = (pair?.groupValues?.get(2) ?: episodeLabel.find(clean)?.groupValues?.get(1) ?: clean).toIntOrNull()
+        return season to episode
     }
 
-    /**
-     * Calcula una puntuación de 0.0 a 1.0 indicando qué tan bien coincide [candidateTitle]
-     * con alguno de los títulos objetivo en [targetTitles].
-     */
-    fun scoreMatch(
-        targetTitles: List<String>,
-        candidateTitle: String,
-        targetYear: Int? = null,
-        candidateYear: Int? = null
-    ): Double {
-        val candNorm = normalizeTitle(candidateTitle)
-        if (candNorm.isEmpty()) return 0.0
-
-        val candTokens = tokenize(candNorm)
-        val candClean = candTokens.joinToString(" ")
-        var best = 0.0
-
-        for (rawTarget in targetTitles) {
-            val targetNorm = normalizeTitle(rawTarget)
-            if (targetNorm.isEmpty()) continue
-
-            val targetTokens = tokenize(targetNorm)
-            val targetClean = targetTokens.joinToString(" ")
-
-            val baseScore = when {
-                candNorm == targetNorm -> 1.0
-                candClean.isNotEmpty() && candClean == targetClean -> 0.98
-                candClean.contains(targetClean) && targetClean.length >= 4 -> 0.89
-                targetClean.contains(candClean) && candClean.length >= 4 -> 0.84
-                candNorm.contains(targetNorm) && targetNorm.length >= 4 -> 0.87
-                targetNorm.contains(candNorm) && candNorm.length >= 4 -> 0.81
-                else -> {
-                    if (targetTokens.isEmpty() || candTokens.isEmpty()) {
-                        0.0
-                    } else {
-                        val intersection = targetTokens.intersect(candTokens).size.toDouble()
-                        val union = targetTokens.union(candTokens).size.toDouble()
-                        val jaccard = if (union > 0) intersection / union else 0.0
-                        val coverage = intersection / targetTokens.size.toDouble()
-                        val candCoverage = intersection / candTokens.size.toDouble()
-                        maxOf((jaccard * 0.50) + (coverage * 0.50), candCoverage * 0.80)
-                    }
-                }
-            }
-            if (baseScore > best) {
-                best = baseScore
-            }
-        }
-
-        if (best <= 0.0) return 0.0
-
-        // Ajuste tolerante por año de estreno (±1 año sin penalización; sin año es neutro).
-        val resolvedCandidateYear = candidateYear ?: extractYear(candidateTitle)
-        if (targetYear != null && resolvedCandidateYear != null) {
-            best += when {
-                targetYear == resolvedCandidateYear -> 0.05
-                kotlin.math.abs(targetYear - resolvedCandidateYear) == 1 -> 0.02
-                else -> -0.08
-            }
-        }
-
-        return best.coerceIn(0.0, 1.0)
+    // Solo igualdad normalizada: ni un subconjunto de palabras ni un año correcto bastan.
+    fun scoreMatch(targetTitles: List<String>, candidateTitle: String): Double {
+        val candidate = normalizeTitle(candidateTitle)
+        return if (candidate.isNotEmpty() && targetTitles.any { normalizeTitle(it) == candidate }) 1.0 else 0.0
     }
 
-    /**
-     * Devuelve `true` si el texto contiene caracteres CJK/Hangul/Kana/Tailandeses y ninguna letra
-     * del alfabeto latino (ej. `"真教育"`, `"재혼 황후"`).
-     */
     fun isOnlyNonLatinScript(input: String): Boolean {
-        var hasNonLatinLetter = false
-        var hasLatinLetter = false
+        var asian = false
         var i = 0
         while (i < input.length) {
             val cp = input.codePointAt(i)
             i += Character.charCount(cp)
-            when {
-                isLatinLetter(cp) -> hasLatinLetter = true
-                isAsianScriptCodePoint(cp) -> hasNonLatinLetter = true
-            }
-            if (hasLatinLetter) return false
+            if (isLatinLetter(cp)) return false
+            if (isAsianScriptCodePoint(cp)) asian = true
         }
-        return hasNonLatinLetter
+        return asian
     }
 
     private fun isLatinLetter(cp: Int): Boolean {
@@ -182,76 +105,20 @@ object TitleMatcher {
             (cp in 0x0E00..0x0E7F)       // Thai
     }
 
-    /**
-     * Construye una lista deduplicada de consultas de búsqueda priorizando español,
-     * inglés, romaji, original y sinónimos en alfabeto latino.
-     *
-     * Los títulos compuestos exclusivamente por caracteres coreanos/chinos/japoneses se omiten
-     * para proveedores latinos y solo se usan como último recurso si no hay ningún título latino.
-     */
-    fun buildSearchQueries(
-        detail: CatalogDetail,
-        maxQueries: Int = 5,
-        preferLatinScript: Boolean = true
-    ): List<String> {
-        val candidates = listOfNotNull(
-            detail.title,
-            detail.englishTitle,
-            detail.romajiTitle,
-            detail.originalTitle
-        ) + detail.altTitles + listOfNotNull(detail.nativeTitle)
+    fun buildSearchQueries(detail: CatalogDetail, maxQueries: Int = 5): List<String> =
+        buildTargetTitles(detail).distinctBy { normalizeTitle(it) }
+            .sortedBy { isOnlyNonLatinScript(it) }.take(maxQueries)
 
-        val latinSeen = LinkedHashSet<String>()
-        val latinQueries = mutableListOf<String>()
-        val nonLatinSeen = LinkedHashSet<String>()
-        val nonLatinQueries = mutableListOf<String>()
-
-        for (raw in candidates) {
-            val trimmed = raw.trim()
-            if (trimmed.length < 2) continue
-            val key = normalizeTitle(trimmed)
-            if (key.isEmpty()) continue
-
-            if (preferLatinScript && isOnlyNonLatinScript(trimmed)) {
-                if (nonLatinSeen.add(key)) {
-                    nonLatinQueries.add(trimmed)
-                }
-            } else {
-                if (latinSeen.add(key)) {
-                    latinQueries.add(trimmed)
-                }
-            }
-        }
-
-        val ordered = if (latinQueries.isNotEmpty()) latinQueries else nonLatinQueries
-        return ordered.take(maxQueries)
-    }
-
-    /**
-     * Construye todos los títulos objetivo comparables al puntuar resultados externos.
-     */
     fun buildTargetTitles(detail: CatalogDetail): List<String> {
-        return (
-            listOfNotNull(
-                detail.title,
-                detail.romajiTitle,
-                detail.englishTitle,
-                detail.nativeTitle,
-                detail.originalTitle
-            ) + detail.altTitles
-            ).map { it.trim() }
-            .filter { it.length >= 2 }
-            .distinct()
+        // Los alias regionales de TMDB pueden ser títulos abreviados ambiguos.
+        val anime = detail.tvType in setOf(TvType.Anime, TvType.AnimeMovie, TvType.OVA)
+        val titles = listOfNotNull(
+            detail.title, detail.englishTitle, detail.romajiTitle, detail.originalTitle, detail.nativeTitle
+        ) + if (anime) detail.altTitles else emptyList()
+        return titles.map { it.trim() }.filter { normalizeTitle(it).isNotEmpty() }.distinct()
     }
-
     fun normalizeTitle(input: String): String {
-        val withoutYear = input.replace(yearRegex, " ")
-        var text = stripAccents(withoutYear)
-            .lowercase(Locale.ROOT)
-            .replace(nonWordRegex, " ")
-            .replace(multiSpaceRegex, " ")
-            .trim()
-
+        var text = cleanTitle(input).first
         // Unifica "Temporada 2", "2nd Season", "Season 2" y "S2" en "s2".
         for (pattern in seasonPatterns) {
             text = pattern.replace(text) { match ->
@@ -262,19 +129,26 @@ object TitleMatcher {
         return text.replace(multiSpaceRegex, " ").trim()
     }
 
-    fun extractYear(input: String): Int? {
-        return yearRegex.find(input)?.value?.filter { it.isDigit() }?.toIntOrNull()
+    fun extractYear(input: String): Int? = cleanTitle(input).second
+
+    private fun cleanTitle(input: String): Pair<String, Int?> {
+        var text = stripAccents(input).lowercase(Locale.ROOT)
+            .replace(nonWordRegex, " ").replace(multiSpaceRegex, " ").trim()
+        var year: Int? = null
+        while (true) {
+            val before = text
+            text = text.replace(suffix, "")
+            val match = yearRegex.find(text)
+            if (match != null && match.range.first > 0 && year == null) {
+                year = match.value.toInt()
+                text = text.substring(0, match.range.first).trim()
+            }
+            if (before == text) return text to year
+        }
     }
 
     private fun stripAccents(input: String): String {
         val decomposed = Normalizer.normalize(input, Normalizer.Form.NFD)
         return diacriticsRegex.replace(decomposed, "")
-    }
-
-    private fun tokenize(normalized: String): Set<String> {
-        return normalized.split(" ")
-            .map { it.trim() }
-            .filter { it.length >= 2 && !noiseTokens.contains(it) }
-            .toSet()
     }
 }

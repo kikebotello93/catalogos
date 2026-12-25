@@ -67,7 +67,7 @@ open class BaseCatalogProvider(
 
     val cache: CatalogCache = CatalogCache(defaultTtlMs = profile.cacheTtlMs)
     val classifier: ProviderClassifier = ProviderClassifier(profile, storage)
-    private val delegationEngine = DelegationEngine(classifier, cache)
+    private val delegationEngine = DelegationEngine(classifier)
     private val aniListClient = AniListClient(mapper, cache, profile.cacheTtlMs)
     private val tmdbClient = TmdbClient(mapper, cache, profile.cacheTtlMs)
 
@@ -173,7 +173,7 @@ open class BaseCatalogProvider(
         } ?: return null
 
         // No buscamos en proveedores externos durante load() para que abrir la ficha sea instantáneo.
-        // La búsqueda y delegación ocurren de forma diferida al reproducir (loadLinks) con caché por título.
+        // La búsqueda y delegación ocurren de forma diferida al reproducir (loadLinks).
         val finalPlot = (detail.plot ?: "").trim()
         Log.d(
             TAG,
@@ -307,9 +307,9 @@ open class BaseCatalogProvider(
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        Log.d(TAG, "[${profile.catalogId}] loadLinks() recibido (len=${data.length}, preview=${data.take(80)})")
+        Log.d(TAG, "[${profile.catalogId}] loadLinks() recibido (len=${data.length})")
         val payload = decodePayload(data) ?: run {
-            Log.e(TAG, "[${profile.catalogId}] loadLinks(): no se pudo decodificar payload -> preview=${data.take(140)}")
+            Log.e(TAG, "[${profile.catalogId}] loadLinks(): no se pudo decodificar payload")
             return false
         }
         Log.d(
@@ -470,7 +470,7 @@ open class BaseCatalogProvider(
             return try {
                 mapper.readValue(trimmed, PlaybackPayload::class.java)
             } catch (e: Throwable) {
-                Log.e(TAG, "[${profile.catalogId}] Error parseando JSON payload: ${e.message}", e)
+                Log.e(TAG, "[${profile.catalogId}] Error parseando JSON payload: ${e.javaClass.simpleName}")
                 null
             }
         }
@@ -481,7 +481,7 @@ open class BaseCatalogProvider(
             return try {
                 mapper.readValue(trimmed.substring(jsonStart), PlaybackPayload::class.java)
             } catch (e: Throwable) {
-                Log.w(TAG, "[${profile.catalogId}] Falló rescate JSON incrustado: ${e.message}")
+                Log.w(TAG, "[${profile.catalogId}] Falló rescate JSON incrustado: ${e.javaClass.simpleName}")
                 null
             }
         }
@@ -495,7 +495,7 @@ open class BaseCatalogProvider(
             val decoded = String(Base64.decode(base64Candidate, Base64.NO_WRAP), StandardCharsets.UTF_8)
             mapper.readValue(decoded, PlaybackPayload::class.java)
         } catch (e: Throwable) {
-            Log.e(TAG, "[${profile.catalogId}] Error decodificando Base64 payload: ${e.message}", e)
+            Log.e(TAG, "[${profile.catalogId}] Error decodificando Base64 payload: ${e.javaClass.simpleName}")
             null
         }
     }

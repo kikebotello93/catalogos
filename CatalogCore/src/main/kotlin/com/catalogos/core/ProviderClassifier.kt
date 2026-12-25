@@ -48,7 +48,7 @@ class ProviderClassifier(
         val externalProviders = snapshot.filter { api ->
             val excludedReason = catalogExclusionReason(api)
             if (excludedReason != null) {
-                Log.d(TAG, "[${profile.catalogId}] Proveedor excluido: \"${api.name}\" (razón=$excludedReason, type=${api.providerType}, url=${api.mainUrl})")
+                Log.d(TAG, "[${profile.catalogId}] Proveedor excluido: \"${api.name}\" (razón=$excludedReason, type=${api.providerType})")
                 false
             } else {
                 true
@@ -183,11 +183,11 @@ class ProviderClassifier(
                 APIHolder.allProviders.toList()
             }
         } catch (e: Throwable) {
-            Log.w(TAG, "[${profile.catalogId}] Error con synchronized(APIHolder.allProviders): ${e.message}")
+            Log.w(TAG, "[${profile.catalogId}] Error con synchronized(APIHolder.allProviders): ${e.javaClass.simpleName}")
             try {
                 APIHolder.allProviders.toList()
             } catch (e2: Throwable) {
-                Log.e(TAG, "[${profile.catalogId}] Error leyendo APIHolder.allProviders: ${e2.message}", e2)
+                Log.e(TAG, "[${profile.catalogId}] Error leyendo APIHolder.allProviders: ${e2.javaClass.simpleName}")
                 emptyList()
             }
         }

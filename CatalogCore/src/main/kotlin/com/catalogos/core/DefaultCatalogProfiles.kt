@@ -58,6 +58,7 @@ object DefaultCatalogProfiles {
         providerSupportedTypes = setOf(TvType.AsianDrama, TvType.TvSeries),
         defaultAllowedTypes = setOf(TvType.AsianDrama),
         defaultAliases = listOf(
+            "DoramasLatinoX",
             "DoramasFlix",
             "DoramasYT",
             "DoramasMP4",
