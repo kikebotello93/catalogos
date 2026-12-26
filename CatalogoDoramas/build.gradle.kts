@@ -1,4 +1,4 @@
-version = 7
+version = 8
 
 cloudstream {
     description = "Catálogo temático de doramas asiáticos (ko, ja, zh, th) vía TMDB sin animación. Delega reproducción a tus proveedores permitidos."
