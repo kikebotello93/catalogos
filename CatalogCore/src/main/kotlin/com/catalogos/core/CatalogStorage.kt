@@ -26,24 +26,20 @@ class CatalogStorage(
         return prefs()?.getStringSet(KEY_ALLOWED_PROVIDERS, emptySet())?.toSet() ?: emptySet()
     }
 
-    fun setAllowedProviderKeys(keys: Set<String>) {
-        prefs()?.edit()?.putStringSet(KEY_ALLOWED_PROVIDERS, keys.toSet())?.apply()
-    }
-
     fun getDeniedProviderKeys(): Set<String> {
         return prefs()?.getStringSet(KEY_DENIED_PROVIDERS, emptySet())?.toSet() ?: emptySet()
     }
 
-    fun setDeniedProviderKeys(keys: Set<String>) {
-        prefs()?.edit()?.putStringSet(KEY_DENIED_PROVIDERS, keys.toSet())?.apply()
-    }
-
-    fun isInitialized(): Boolean {
-        return prefs()?.getBoolean(KEY_INITIALIZED, false) ?: false
-    }
-
-    fun setInitialized(value: Boolean) {
-        prefs()?.edit()?.putBoolean(KEY_INITIALIZED, value)?.apply()
+    fun migrateProviderKeys(renamed: Map<String, String>) {
+        if (renamed.isEmpty()) return
+        val allowed = getAllowedProviderKeys()
+        val denied = getDeniedProviderKeys()
+        if (renamed.keys.none { it in allowed || it in denied }) return
+        val editor = prefs()?.edit() ?: return
+        for ((key, values) in listOf(KEY_ALLOWED_PROVIDERS to allowed, KEY_DENIED_PROVIDERS to denied)) {
+            editor.putStringSet(key, values.map { renamed[it] ?: it }.toSet())
+        }
+        editor.apply()
     }
 
     fun getCustomAliases(defaultAliases: List<String>): List<String> {
@@ -112,12 +108,9 @@ class CatalogStorage(
     }
 
     fun getEnabledLanguages(defaultLanguages: List<String>): List<String> {
+        if (defaultLanguages.isEmpty()) return emptyList()
         val raw = prefs()?.getString(KEY_ENABLED_LANGUAGES, null) ?: return defaultLanguages
-        val parsed = raw.split(",")
-            .map { it.trim().lowercase() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-        return if (parsed.isNotEmpty()) parsed else defaultLanguages
+        return CatalogOrigins.selected(raw.split(",")).toList()
     }
 
     fun setEnabledLanguages(languages: List<String>) {
@@ -141,7 +134,6 @@ class CatalogStorage(
         prefs()?.edit()
             ?.remove(KEY_ALLOWED_PROVIDERS)
             ?.remove(KEY_DENIED_PROVIDERS)
-            ?.putBoolean(KEY_INITIALIZED, false)
             ?.apply()
     }
 
@@ -161,7 +153,6 @@ class CatalogStorage(
         prefs()?.edit()
             ?.putStringSet(KEY_ALLOWED_PROVIDERS, allowedSet)
             ?.putStringSet(KEY_DENIED_PROVIDERS, deniedSet)
-            ?.putBoolean(KEY_INITIALIZED, true)
             ?.apply()
     }
 
@@ -173,19 +164,16 @@ class CatalogStorage(
             prefs()?.edit()
                 ?.putStringSet(KEY_ALLOWED_PROVIDERS, allKeys.toSet())
                 ?.putStringSet(KEY_DENIED_PROVIDERS, emptySet())
-                ?.putBoolean(KEY_INITIALIZED, true)
                 ?.apply()
         } else {
             prefs()?.edit()
                 ?.putStringSet(KEY_ALLOWED_PROVIDERS, emptySet())
                 ?.putStringSet(KEY_DENIED_PROVIDERS, allKeys.toSet())
-                ?.putBoolean(KEY_INITIALIZED, true)
                 ?.apply()
         }
     }
 
     companion object {
-        private const val KEY_INITIALIZED = "initialized"
         private const val KEY_ALLOWED_PROVIDERS = "allowed_providers"
         private const val KEY_DENIED_PROVIDERS = "denied_providers"
         private const val KEY_CUSTOM_ALIASES = "custom_aliases"

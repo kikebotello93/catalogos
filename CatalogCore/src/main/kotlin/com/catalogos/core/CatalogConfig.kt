@@ -39,10 +39,6 @@ data class CatalogProfile(
     val mainUrl: String,
     val sourceKind: CatalogSourceKind,
     val providerSupportedTypes: Set<TvType>,
-    /** Capa 1: tipos aceptados en proveedores externos. */
-    val defaultAllowedTypes: Set<TvType>,
-    /** Capa 1: tipos que excluyen un proveedor si TODOS sus tipos pertenecen a este conjunto. */
-    val excludeOnlyIfAllInTypes: Set<TvType> = emptySet(),
     /** Capa 2: lista de alias por defecto (editable por el usuario por catálogo). */
     val defaultAliases: List<String>,
     /** Secciones estáticas iniciales del catálogo. */

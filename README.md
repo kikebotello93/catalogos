@@ -37,21 +37,18 @@ Catalogos/
 
 | Módulo | `catalogId` | Fuente | Reglas clave |
 | --- | --- | --- | --- |
-| `CatalogoAnime` | `catalog_anime` | AniList GraphQL (`https://graphql.anilist.co`) | En emisión / Temporada actual, Tendencias, Populares, Mejor valorados, Películas de anime y géneros. Usuario público opcional (`Viendo` / `Planificando`) sin reflexión ni tokens internos. Búsqueda delegada probando romaji, inglés y japonés, adjuntando `AniList ID` (y `MAL ID`). |
-| `CatalogoDoramas` | `catalog_doramas` | TMDB `/discover/tv` (`es-MX` + fallback `en-US`) | Excluye animación (`without_genres=16`). Ejecuta consultas **separadas** para `with_original_language` en `ko`, `ja`, `zh` y `th`, fusiona, deduplica por `id` y ordena según la sección. |
+| `CatalogoAnime` | `catalog_anime` | AniList GraphQL (`https://graphql.anilist.co`) | Solo anime de origen japonés (JP), incluidas listas personales y recomendaciones. En emisión / Temporada actual, Tendencias, Populares, Mejor valorados, Películas de anime y géneros. Usuario público opcional (`Viendo` / `Planificando`) sin reflexión ni tokens internos. Búsqueda delegada probando romaji, inglés y japonés, adjuntando `AniList ID` (y `MAL ID`). |
+| `CatalogoDoramas` | `catalog_doramas` | TMDB `/discover/tv` (`es-MX` + fallback `en-US`) | Excluye animación (`without_genres=16`). Por defecto exige ko/KR. Cada idioma debe corresponder a su país y todos los países de una coproducción deben estar seleccionados. El filtro también se aplica en búsquedas, fichas y recomendaciones. |
 | `CatalogoPeliculas` | `catalog_peliculas` | TMDB `/discover/movie` (`es-MX` + fallback `en-US`) | Excluye animación (`without_genres=16`) por defecto, con interruptor opcional en ajustes para incluir animación occidental (excluye `ja`). Géneros reales desde `/genre/movie/list`. |
 | `CatalogoSeries` | `catalog_series` | TMDB `/discover/tv` (`es-MX` + fallback `en-US`) | Excluye animación (`without_genres=16`) y filtra en cliente `original_language` en `ko`, `ja`, `zh` o `th` para no mezclar doramas. Géneros reales desde `/genre/tv/list`. |
 
 ## Clasificación de proveedores en 3 capas y aislamiento
 
-1. **Capa 1 (`supportedTypes`)**: inspecciona `APIHolder.allProviders` y mapea `MainAPI.supportedTypes` contra los valores reales de `TvType` del SDK (`Movie`, `AnimeMovie`, `TvSeries`, `Cartoon`, `Anime`, `OVA`, `Torrent`, `Documentary`, `AsianDrama`, `Live`, `NSFW`, `Others`, `Music`, `AudioBook`, `CustomMedia`, `Audio`, `Podcast`, `Video`).
-2. **Capa 2 (alias editables)**: lista de respaldo normalizada por catálogo (ej. `MonoChinos`, `AnimeAV`, `AnimeAV1`, `Animejara`, `DoramasFlix`, `DoramasYT`, `AllCalidad`, `Cinecalidad`, `CineHdPlus`), editable desde el diálogo de ajustes.
-3. **Capa 3 (diálogo "Fuentes permitidas")**: buscador en vivo, botones **Permitir todos**, **Bloquear todos**, **Por defecto** y casillas por proveedor mostrando tipos y motivo de coincidencia.
+1. **Capa 1** muestra los tipos declarados por los proveedores externos instalados. Un tipo compatible por sí solo no activa ninguna fuente.
+2. **Capa 2** compara nombres completos de `MainAPI.name` sin distinguir mayúsculas. Anime incluye solo AnimeAv1. Películas y Series comparten Kimera, FlixLatam, GnulaHD, CineHdPlus, Cuevana, EntrePeliculasYSeries, Pelispedia, PelisPlusHD y SeriesMetro. Doramas añade DoramasLatinoX y DoramasYT. Si falta Cuevana y existe Cuevana3, se usa ese nombre exacto.
+3. **Capa 3** permite activar o bloquear manualmente cualquier proveedor externo instalado. Cada catálogo guarda sus ajustes en `catalog_core_<catalogId>`. Las selecciones anteriores se conservan. Para sustituirlas por las nuevas listas, pulsa **Por defecto** y **Guardar** en cada catálogo. Esto restaura los nombres y las casillas sin cambiar los países.
 
-**Aislamiento estricto**:
-- En la primera ejecución se crea una **lista blanca** basada únicamente en las capas 1 y 2 (nunca se activan todos los proveedores instalados por defecto).
-- Todo se guarda en `SharedPreferences` separado por catálogo (`catalog_core_<catalogId>`). Desmarcar un proveedor en un catálogo nunca bloquea ese proveedor en los demás.
-- No se accede por reflexión a `AccountManager` ni a almacenes internos de credenciales/tokens de la app huésped.
+En Doramas, **Popularidad mínima en TMDB** vale 5.0 por defecto. Se aplica a las filas de Inicio tras validar el origen. Si la página quedara vacía, se conservan los títulos válidos de los países elegidos. El valor 0 desactiva este umbral.
 
 ## Configuración de publicación (`repo.json` y GitHub Actions)
 
@@ -90,7 +87,7 @@ Los artefactos generados quedan en:
 
 ## Cómo añadir un 5.º catálogo (ej. `Donghuas` o `Animación`)
 
-Gracias a `CatalogCore`, añadir otro catálogo no requiere duplicar código de paginación, caché, ajustes ni delegación:
+Para un catálogo de donghuas, primero parametriza el filtro JP de AniListClient y CatalogOrigins para permitir CN únicamente en el perfil nuevo.
 
 1. **Añade un perfil en `CatalogCore/src/main/kotlin/com/catalogos/core/DefaultCatalogProfiles.kt`**:
    ```kotlin
@@ -101,8 +98,7 @@ Gracias a `CatalogCore`, añadir otro catálogo no requiere duplicar código de 
        mainUrl = "https://anilist.co",
        sourceKind = CatalogSourceKind.ANILIST,
        providerSupportedTypes = setOf(TvType.Anime, TvType.OVA),
-       defaultAllowedTypes = setOf(TvType.Anime, TvType.OVA),
-       defaultAliases = listOf("MundoDonghua", "DonghuaStream", "MonoChinos"),
+       defaultAliases = listOf("MundoDonghua", "DonghuaStream"),
        staticSections = listOf(
            CatalogSectionDef("En emisión", "AIRING"),
            CatalogSectionDef("Tendencias", "TRENDING"),
@@ -110,7 +106,7 @@ Gracias a `CatalogCore`, añadir otro catálogo no requiere duplicar código de 
        )
    )
    ```
-   *(Para un catálogo de `Animación` occidental vía TMDB, usa `sourceKind = CatalogSourceKind.TMDB_MOVIE` o `TMDB_TV_GENERAL`, `excludeTmdbAnimationByDefault = false` y `defaultAllowedTypes = setOf(TvType.Cartoon)`).*
+   *(Para un catálogo de `Animación` occidental vía TMDB, usa `sourceKind = CatalogSourceKind.TMDB_MOVIE` o `TMDB_TV_GENERAL`, `excludeTmdbAnimationByDefault = false`).*
 2. **Crea el módulo `CatalogoDonghuas/build.gradle.kts`** (metadatos del `.cs3`):
    ```kotlin
    version = 1

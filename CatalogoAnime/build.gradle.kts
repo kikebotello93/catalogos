@@ -1,4 +1,4 @@
-version = 3
+version = 5
 
 cloudstream {
     description = "Catálogo temático de anime vía AniList GraphQL. Delega búsqueda y reproducción a tus proveedores permitidos."

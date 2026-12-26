@@ -59,7 +59,7 @@ object CatalogSettingsDialog {
         var minPopularityInput: EditText? = null
 
         if (profile.supportsAniListUsername) {
-            root.addView(sectionLabel(context, "AniList (opcional, sin sesión ni tokens)"))
+            root.addView(sectionLabel(context, "Usuario público de AniList (opcional)"))
             aniListUserInput = EditText(context).apply {
                 hint = "Usuario público de AniList (ej. tu_usuario)"
                 setText(storage.getAniListUsername())
@@ -75,7 +75,7 @@ object CatalogSettingsDialog {
         }
 
         if (profile.requiresTmdbKey) {
-            root.addView(sectionLabel(context, "TMDB API"))
+            root.addView(sectionLabel(context, "Clave de TMDB (v3 o v4)"))
             tmdbKeyInput = EditText(context).apply {
                 hint = "TMDB API Key (v3) o Read Access Token (v4)"
                 setText(storage.getTmdbApiKey())
@@ -87,10 +87,11 @@ object CatalogSettingsDialog {
                 helperText(
                     context,
                     "Puedes obtener una clave gratuita en themoviedb.org/settings/api. " +
-                        "Dejar vacío usará el valor por defecto del build si existe."
+                        "Prisma tiene prioridad. En otros hosts puedes dejar el campo vacío si hay una clave de compilación."
                 )
             )
 
+            root.addView(sectionLabel(context, "Idioma de los metadatos de TMDB"))
             tmdbLangInput = EditText(context).apply {
                 hint = "Idioma TMDB (ej. es-MX, es-ES)"
                 setText(storage.getTmdbLanguage(profile.defaultTmdbLanguage))
@@ -128,10 +129,15 @@ object CatalogSettingsDialog {
             root.addView(
                 helperText(
                     context,
-                    "Solo Corea está activado por defecto para priorizar dramas disponibles en proveedores latinos."
+                    "Se comprueban el país de origen y el idioma original. Por defecto solo se incluye Corea del Sur."
                 )
             )
 
+            root.addView(sectionLabel(context, "Popularidad mínima en TMDB"))
+            root.addView(helperText(context,
+                    "En Inicio se ocultan los títulos por debajo de este valor salvo que la página quede vacía. " +
+                        "Usa 0 para desactivar el filtro."
+            ))
             minPopularityInput = EditText(context).apply {
                 hint = "Popularidad mínima en TMDB (0 = sin filtro)"
                 inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
@@ -141,11 +147,12 @@ object CatalogSettingsDialog {
             root.addView(minPopularityInput)
         }
 
-        // --- Capa 2: Alias editables ---
-        root.addView(sectionLabel(context, "Alias de respaldo (Capa 2, separados por coma)"))
+        var currentItems = classifier.listInstalledProviders()
+        val defaultNames = classifier.defaultNames(currentItems.map { it.provider.name })
+        root.addView(sectionLabel(context, "Nombres exactos de proveedores (Capa 2, separados por coma)"))
         val aliasesInput = EditText(context).apply {
-            hint = "MonoChinos, AnimeAV, ..."
-            setText(storage.getCustomAliases(profile.defaultAliases).joinToString(", "))
+            hint = defaultNames.joinToString(", ")
+            setText(storage.getCustomAliases(defaultNames).joinToString(", "))
             minLines = 2
             maxLines = 4
         }
@@ -161,6 +168,7 @@ object CatalogSettingsDialog {
         }
         root.addView(counterText)
 
+        root.addView(sectionLabel(context, "Buscar en proveedores instalados"))
         val searchInput = EditText(context).apply {
             hint = "Buscar proveedor instalado..."
             isSingleLine = true
@@ -204,7 +212,6 @@ object CatalogSettingsDialog {
         }
         root.addView(listScroll)
 
-        var currentItems: List<ClassifiedProvider> = classifier.listInstalledProviders()
 
         fun updateCounter() {
             val allowedCount = currentItems.count { it.allowed }
@@ -262,7 +269,6 @@ object CatalogSettingsDialog {
                     item.provider.supportedTypes.joinToString(", ") { it.name }
                 }
                 val reasonLabel = when (item.effectiveReason) {
-                    MatchReason.TYPE_MATCH -> "Tipo"
                     MatchReason.ALIAS_MATCH -> "Alias"
                     MatchReason.USER_ALLOWED -> "Manual"
                     MatchReason.USER_DENIED -> "Bloqueado"
@@ -299,20 +305,11 @@ object CatalogSettingsDialog {
         }
 
         resetBtn.setOnClickListener {
-            val parsedAliases = aliasesInput.text.toString()
-                .split(",", "\n", ";")
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-            if (parsedAliases.isEmpty()) {
-                storage.resetCustomAliases()
-                aliasesInput.setText(profile.defaultAliases.joinToString(", "))
-            } else {
-                storage.setCustomAliases(parsedAliases)
-            }
+            aliasesInput.setText(defaultNames.joinToString(", "))
             classifier.resetToDefaults()
             currentItems = classifier.listInstalledProviders()
             renderList(searchInput.text.toString())
-            Toast.makeText(context, "Lista blanca restablecida según capas 1 y 2", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Nombres y fuentes predeterminados restaurados", Toast.LENGTH_SHORT).show()
         }
 
         searchInput.addTextChangedListener(object : TextWatcher {
@@ -355,7 +352,7 @@ object CatalogSettingsDialog {
                     }
                 }
                 minPopularityInput?.let { input ->
-                    val value = input.text.toString().trim().toDoubleOrNull() ?: profile.defaultMinPopularity
+                    val value = input.text.toString().trim().replace(',', '.').toDoubleOrNull() ?: profile.defaultMinPopularity
                     storage.setMinPopularity(value)
                 }
 
@@ -363,7 +360,7 @@ object CatalogSettingsDialog {
                     .split(",", "\n", ";")
                     .map { it.trim() }
                     .filter { it.isNotEmpty() }
-                if (aliases.isEmpty()) {
+                if (aliases.isEmpty() || aliases == defaultNames) {
                     storage.resetCustomAliases()
                 } else {
                     storage.setCustomAliases(aliases)

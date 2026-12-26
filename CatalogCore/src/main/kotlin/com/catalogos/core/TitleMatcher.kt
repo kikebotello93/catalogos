@@ -14,6 +14,10 @@ object TitleMatcher {
     private val diacriticsRegex = Regex("""\p{InCombiningDiacriticalMarks}+""")
     private val nonWordRegex = Regex("""[^\p{L}\p{N}\s]+""")
     private val multiSpaceRegex = Regex("""\s+""")
+    private val queryWhitespace = Regex("""[\s\p{Z}]+""")
+
+    // Conservar acentos, signos y escritura original en la consulta enviada.
+    fun cleanQuery(raw: String): String = raw.trim().replace(queryWhitespace, " ")
 
     // Patrones de basura frecuentes en buscadores de proveedores latinos.
     private val singleEpisodePatterns = listOf(
@@ -115,7 +119,7 @@ object TitleMatcher {
         val titles = listOfNotNull(
             detail.title, detail.englishTitle, detail.romajiTitle, detail.originalTitle, detail.nativeTitle
         ) + if (anime) detail.altTitles else emptyList()
-        return titles.map { it.trim() }.filter { normalizeTitle(it).isNotEmpty() }.distinct()
+        return titles.map { cleanQuery(it) }.filter { normalizeTitle(it).isNotEmpty() }.distinct()
     }
     fun normalizeTitle(input: String): String {
         var text = cleanTitle(input).first

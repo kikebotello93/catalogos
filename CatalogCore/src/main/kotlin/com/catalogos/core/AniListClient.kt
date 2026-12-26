@@ -111,7 +111,7 @@ class AniListClient(
     }
 
     suspend fun search(queryText: String, page: Int = 1, pageSize: Int = 20): CatalogPage {
-        val clean = queryText.trim()
+        val clean = TitleMatcher.cleanQuery(queryText)
         if (clean.isEmpty()) return CatalogPage(emptyList(), false)
         val cacheKey = "anilist:search:${clean.lowercase(Locale.ROOT)}:$page:$pageSize"
         return cache.getOrLoad(cacheKey, cacheTtlMs) {
@@ -132,6 +132,8 @@ class AniListClient(
                 query (${"$"}id: Int) {
                   Media(id: ${"$"}id, type: ANIME) {
                     id
+                    type
+                    countryOfOrigin
                     idMal
                     format
                     status
@@ -166,6 +168,8 @@ class AniListClient(
                       nodes {
                         mediaRecommendation {
                           id
+                          type
+                          countryOfOrigin
                           format
                           seasonYear
                           averageScore
@@ -205,6 +209,8 @@ class AniListClient(
                   entries {
                     media {
                       id
+                      type
+                      countryOfOrigin
                       format
                       seasonYear
                       startDate { year }
@@ -273,6 +279,7 @@ class AniListClient(
         )
         val filters = mutableListOf(
             "type: ANIME",
+            "countryOfOrigin: \"JP\"",
             "isAdult: false",
             "sort: \$sort"
         )
@@ -307,6 +314,8 @@ class AniListClient(
                 pageInfo { hasNextPage }
                 media(${filters.joinToString(", ")}) {
                   id
+                  type
+                  countryOfOrigin
                   format
                   seasonYear
                   startDate { year }
@@ -357,6 +366,7 @@ class AniListClient(
     }
 
     private fun parseItem(node: JsonNode): CatalogItem? {
+        if (!CatalogOrigins.acceptsAnime(node)) return null
         val id = node.path("id").asInt(0)
         if (id <= 0) return null
         val titleNode = node.path("title")
@@ -395,6 +405,7 @@ class AniListClient(
     }
 
     private fun parseDetail(node: JsonNode): CatalogDetail? {
+        if (!CatalogOrigins.acceptsAnime(node)) return null
         val id = node.path("id").asInt(0)
         if (id <= 0) return null
         val malId = node.path("idMal").asInt(0).takeIf { it > 0 }

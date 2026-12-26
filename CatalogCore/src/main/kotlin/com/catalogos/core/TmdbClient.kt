@@ -129,11 +129,13 @@ class TmdbClient(
         apiKey: TmdbCredential,
         preferredLang: String,
         includeWesternAnimation: Boolean,
-        enabledLanguages: List<String> = profile.separateOriginalLanguages
+        enabledLanguages: List<String> = profile.defaultEnabledOriginalLanguages
     ): CatalogPage {
-        val clean = queryText.trim()
+        val clean = TitleMatcher.cleanQuery(queryText)
         if (clean.isEmpty() || apiKey.value.isBlank()) return CatalogPage(emptyList(), false)
-        val allowedAsianLangs = enabledLanguages.map { it.lowercase(Locale.ROOT) }.toSet()
+        val allowedAsianLangs = if (profile.sourceKind == CatalogSourceKind.TMDB_TV_ASIAN) {
+            CatalogOrigins.selected(enabledLanguages)
+        } else emptySet()
         val cacheKey = "tmdb:search:${profile.catalogId}:${clean.lowercase(Locale.ROOT)}:$page:$preferredLang:${allowedAsianLangs.sorted().joinToString(",")}"
         return cache.getOrLoad(cacheKey, cacheTtlMs) {
             val isMovie = profile.sourceKind == CatalogSourceKind.TMDB_MOVIE
@@ -157,14 +159,7 @@ class TmdbClient(
                 val origLang = node.path("original_language").asText("").lowercase(Locale.ROOT)
                 when (profile.sourceKind) {
                     CatalogSourceKind.TMDB_TV_ASIAN -> {
-                        val validLangs = if (allowedAsianLangs.isNotEmpty()) {
-                            allowedAsianLangs
-                        } else {
-                            profile.separateOriginalLanguages.map { it.lowercase(Locale.ROOT) }.toSet()
-                        }
-                        if (origLang !in validLangs) {
-                            return@mapNotNull null
-                        }
+                        if (!CatalogOrigins.acceptsDrama(node, allowedAsianLangs)) return@mapNotNull null
                     }
                     CatalogSourceKind.TMDB_TV_GENERAL -> {
                         if (origLang in profile.excludedOriginalLanguages) return@mapNotNull null
@@ -184,12 +179,16 @@ class TmdbClient(
         profile: CatalogProfile,
         tmdbId: String,
         apiKey: TmdbCredential,
-        preferredLang: String
+        preferredLang: String,
+        enabledLanguages: List<String> = profile.defaultEnabledOriginalLanguages
     ): CatalogDetail? {
         val cleanId = ProviderClassifier.extractNumericId(tmdbId) ?: return null
         if (apiKey.value.isBlank()) return null
         val isMovie = profile.sourceKind == CatalogSourceKind.TMDB_MOVIE
-        val cacheKey = "tmdb:detail:${profile.catalogId}:$cleanId:$preferredLang"
+        val selectedLanguages = if (profile.sourceKind == CatalogSourceKind.TMDB_TV_ASIAN) {
+            CatalogOrigins.selected(enabledLanguages)
+        } else null
+        val cacheKey = "tmdb:detail:${profile.catalogId}:$cleanId:$preferredLang:${selectedLanguages?.sorted()}"
         return cache.getOrLoad(cacheKey, cacheTtlMs) {
             val mediaPath = if (isMovie) "/movie/$cleanId" else "/tv/$cleanId"
             val params = mapOf(
@@ -197,6 +196,7 @@ class TmdbClient(
                 "append_to_response" to "credits,videos,external_ids,recommendations,alternative_titles"
             )
             val primary = getJson(mediaPath, params, apiKey) ?: return@getOrLoad null
+            if (selectedLanguages != null && !CatalogOrigins.acceptsDrama(primary, selectedLanguages)) return@getOrLoad null
             // Siempre solicitamos en-US cuando el idioma preferido es otro para obtener englishTitle
             // y poder buscar también por título en inglés en proveedores (ej. Kimera).
             val fallback = if (!preferredLang.equals(profile.fallbackTmdbLanguage, ignoreCase = true)) {
@@ -218,7 +218,7 @@ class TmdbClient(
                 fetchTvEpisodes(cleanId, primary, apiKey, preferredLang, profile.fallbackTmdbLanguage)
             }
 
-            parseDetail(primary, fallback, isMovie, profile, episodes)
+            parseDetail(primary, fallback, isMovie, profile, episodes, selectedLanguages)
         }
     }
 
@@ -233,11 +233,7 @@ class TmdbClient(
         enabledLanguages: List<String>,
         minPopularity: Double
     ): CatalogPage {
-        val languages = enabledLanguages
-            .map { it.lowercase(Locale.ROOT) }
-            .filter { it in ASIAN_LANG_CODES }
-            .ifEmpty { profile.defaultEnabledOriginalLanguages.ifEmpty { profile.separateOriginalLanguages } }
-        if (languages.isEmpty()) return CatalogPage(emptyList(), false)
+        val languages = CatalogOrigins.selected(enabledLanguages)
 
         // Realiza consultas SEPARADAS por idioma original (sin operador '|'), fusiona y deduplica por id.
         val perLangPages = coroutineScope {
@@ -252,6 +248,7 @@ class TmdbClient(
                         preferredLang = preferredLang,
                         excludeAnimation = excludeAnimation,
                         originalLanguage = langCode,
+                        selectedLanguages = languages,
                         minVoteCount = profile.defaultMinVoteCount
                     )
                 }
@@ -347,7 +344,8 @@ class TmdbClient(
         preferredLang: String,
         excludeAnimation: Boolean,
         originalLanguage: String?,
-        minVoteCount: Int = 0
+        minVoteCount: Int = 0,
+        selectedLanguages: Set<String> = emptySet()
     ): CatalogPage {
         val path = if (isMovie) "/discover/movie" else "/discover/tv"
         val today = todayIso()
@@ -364,6 +362,7 @@ class TmdbClient(
         }
         if (!originalLanguage.isNullOrBlank()) {
             params["with_original_language"] = originalLanguage
+            params["with_origin_country"] = CatalogOrigins.countries.getValue(originalLanguage)
         }
 
         when (queryKey) {
@@ -403,12 +402,15 @@ class TmdbClient(
         val totalPages = root.path("total_pages").asInt(1)
         val tvType = when {
             isMovie -> TvType.Movie
-            originalLanguage in ASIAN_LANG_CODES -> TvType.AsianDrama
+            originalLanguage != null -> TvType.AsianDrama
             else -> TvType.TvSeries
         }
         val items = root.path("results").let { arr ->
             if (!arr.isArray) emptyList()
-            else arr.mapNotNull { parseItem(it, isMovie, tvType) }
+            else arr.mapNotNull {
+                if (originalLanguage != null && !CatalogOrigins.acceptsDrama(it, selectedLanguages)) null
+                else parseItem(it, isMovie, tvType)
+            }
         }
         return CatalogPage(items = items, hasNext = page < totalPages)
     }
@@ -535,7 +537,8 @@ class TmdbClient(
         fallback: JsonNode?,
         isMovie: Boolean,
         profile: CatalogProfile,
-        episodes: List<CatalogEpisode>
+        episodes: List<CatalogEpisode>,
+        selectedLanguages: Set<String>?
     ): CatalogDetail? {
         val id = node.path("id").asInt(0)
         if (id <= 0) return null
@@ -600,7 +603,11 @@ class TmdbClient(
 
         val recommendations = node.path("recommendations").path("results").let { arr ->
             if (!arr.isArray) emptyList()
-            else arr.take(12).mapNotNull { parseItem(it, isMovie, tvType) }
+            else arr.mapNotNull {
+                if (selectedLanguages != null && (!CatalogOrigins.acceptsDrama(it, selectedLanguages) ||
+                        hasGenreId(it, TMDB_ANIMATION_GENRE_ID))) null
+                else parseItem(it, isMovie, tvType)
+            }.take(12)
         }
 
         val status = node.path("status").asText("")
@@ -735,7 +742,6 @@ class TmdbClient(
         private const val TMDB_ANIMATION_GENRE_ID = 16
         private const val MAX_SEASONS_TO_FETCH = 12
         private const val MAX_FALLBACK_EPISODES_PER_SEASON = 100
-        private val ASIAN_LANG_CODES = setOf("ko", "ja", "zh", "th")
         private val ALT_TITLE_REGIONS = setOf("US", "GB", "ES", "MX", "AR", "CO", "CL", "PE", "KR", "JP", "CN", "TW", "TH")
     }
 }

@@ -9,7 +9,6 @@ import java.util.Locale
 enum class MatchReason {
     USER_ALLOWED,
     USER_DENIED,
-    TYPE_MATCH,
     ALIAS_MATCH,
     NONE
 }
@@ -23,16 +22,7 @@ data class ClassifiedProvider(
     val effectiveReason: MatchReason
 )
 
-/**
- * Clasificador automático de proveedores en 3 capas con aislamiento estricto por catálogo:
- *
- * 1. Inspección de [MainAPI.supportedTypes] frente a los valores reales de [com.lagradost.cloudstream3.TvType].
- * 2. Lista editable de alias de respaldo por catálogo (ej. MonoChinos, AnimeAV, DoramasFlix, AllCalidad...).
- * 3. Selección explícita del usuario guardada únicamente para este [CatalogProfile.catalogId].
- *
- * En la primera ejecución se aplica una lista blanca estricta basada solo en las capas 1 y 2
- * (nunca se activan todos los proveedores instalados por defecto).
- */
+/** Los tipos se muestran como referencia. Solo el nombre exacto y la selección manual habilitan fuentes. */
 class ProviderClassifier(
     private val profile: CatalogProfile,
     private val storage: CatalogStorage
@@ -43,7 +33,6 @@ class ProviderClassifier(
      */
     fun listInstalledProviders(): List<ClassifiedProvider> {
         val snapshot = safeAllProvidersSnapshot()
-        val aliases = normalizeAliases(storage.getCustomAliases(profile.defaultAliases))
 
         val externalProviders = snapshot.filter { api ->
             val excludedReason = catalogExclusionReason(api)
@@ -59,17 +48,15 @@ class ProviderClassifier(
 
         Log.d(TAG, "[${profile.catalogId}] APIHolder.allProviders=${snapshot.size}, externos=${externalProviders.size}")
 
-        val firstRun = !storage.isInitialized()
-        if (firstRun && externalProviders.isNotEmpty()) {
-            val defaultWhitelist = externalProviders
-                .filter { evaluateDefaultMatch(it, aliases) != MatchReason.NONE }
-                .map { providerKey(it) }
-                .toSet()
-            storage.setAllowedProviderKeys(defaultWhitelist)
-            storage.setDeniedProviderKeys(emptySet())
-            storage.setInitialized(true)
-        }
-
+        val defaults = defaultNames(externalProviders.map { it.name })
+        val aliases = storage.getCustomAliases(defaults)
+        // Las claves anteriores eliminaban puntuación. Solo se puede conservar
+        // la decisión antigua si identifica a un único nombre instalado.
+        val renamed = externalProviders.groupBy { legacyKey(it) }.mapNotNull { (old, group) ->
+            val current = group.singleOrNull()?.let { providerKey(it) }
+            if (current != null && current != old) old to current else null
+        }.toMap()
+        storage.migrateProviderKeys(renamed)
         val allowedSet = storage.getAllowedProviderKeys()
         val deniedSet = storage.getDeniedProviderKeys()
 
@@ -110,36 +97,18 @@ class ProviderClassifier(
             .map { it.provider }
     }
 
-    fun evaluateDefaultMatch(api: MainAPI, normalizedAliases: Set<String>): MatchReason {
-        // Capa 1: supportedTypes vs TvType reales del SDK
-        val types = api.supportedTypes
-        if (types.isNotEmpty()) {
-            val hasAllowedType = types.any { profile.defaultAllowedTypes.contains(it) }
-            val onlyExcludedTypes = profile.excludeOnlyIfAllInTypes.isNotEmpty() &&
-                types.all { profile.excludeOnlyIfAllInTypes.contains(it) }
-            if (hasAllowedType && !onlyExcludedTypes) {
-                return MatchReason.TYPE_MATCH
-            }
+    // Cuevana y Cuevana3 ocupan una sola plaza. Nunca aceptar variantes por prefijo.
+    fun defaultNames(installed: List<String>): List<String> = profile.defaultAliases.map { name ->
+        val exact = installed.firstOrNull { it.equals(name, ignoreCase = true) }
+        when {
+            exact != null -> exact
+            name == "Cuevana" -> installed.firstOrNull { it.equals("Cuevana3", ignoreCase = true) } ?: name
+            else -> name
         }
-
-        // Capa 2: alias de respaldo (nombre o plugin origen normalizados)
-        if (normalizedAliases.isNotEmpty()) {
-            val nameNorm = normalizeKey(api.name)
-            val pluginNorm = normalizeKey(api.sourcePlugin.orEmpty())
-            val matched = normalizedAliases.any { alias ->
-                alias.isNotEmpty() && (
-                    nameNorm == alias ||
-                        nameNorm.contains(alias) ||
-                        (pluginNorm.isNotEmpty() && (pluginNorm == alias || pluginNorm.contains(alias)))
-                    )
-            }
-            if (matched) {
-                return MatchReason.ALIAS_MATCH
-            }
-        }
-
-        return MatchReason.NONE
     }
+
+    private fun evaluateDefaultMatch(api: MainAPI, aliases: List<String>): MatchReason =
+        if (aliases.any { api.name.equals(it, ignoreCase = true) }) MatchReason.ALIAS_MATCH else MatchReason.NONE
 
     fun allowAll() {
         val allKeys = listInstalledProviders().map { it.key }
@@ -156,9 +125,8 @@ class ProviderClassifier(
     }
 
     fun resetToDefaults() {
+        storage.resetCustomAliases()
         storage.resetProviderSelection()
-        // Re-evalua inmediatamente la lista blanca de capas 1 y 2.
-        listInstalledProviders()
     }
 
     internal fun isSelfOrCatalogProvider(api: MainAPI): Boolean {
@@ -221,12 +189,11 @@ class ProviderClassifier(
 
         fun providerKey(api: MainAPI): String {
             val base = api.sourcePlugin?.takeIf { it.isNotBlank() } ?: api.javaClass.name
-            return "${normalizeKey(api.name)}|${normalizeKey(base)}"
+            return "${api.name.lowercase(Locale.ROOT)}|${normalizeKey(base)}"
         }
 
-        fun normalizeAliases(aliases: List<String>): Set<String> {
-            return aliases.map { normalizeKey(it) }.filter { it.isNotEmpty() }.toSet()
-        }
+        private fun legacyKey(api: MainAPI): String =
+            normalizeKey(api.name) + "|" + providerKey(api).substringAfterLast('|')
 
         fun normalizeKey(value: String): String {
             return value.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "")

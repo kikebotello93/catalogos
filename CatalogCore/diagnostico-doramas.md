@@ -24,7 +24,7 @@ el bucle interno del extractor ni confirmar qué embed produjo un enlace.
 
 ## Comprobación en el móvil
 
-1. Instalar CatalogoDoramas v4 y reiniciar Prisma. Permitir DoramasLatinoX,
+1. Instalar CatalogoDoramas v6 y reiniciar Prisma. Permitir DoramasLatinoX,
    DoramasYT, FlixLatam y Kimera en el catálogo.
 2. Iniciar la captura desde PowerShell con el móvil conectado por ADB.
    El comando usa la página de códigos UTF-8 de la consola.
@@ -32,12 +32,12 @@ el bucle interno del extractor ni confirmar qué embed produjo un enlace.
    ```powershell
    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
    adb logcat -v threadtime -T 1 "CatalogCore:D" "*:S" |
-       Tee-Object -FilePath .\doramas-276161-v4.log
+       Tee-Object -FilePath .\doramas-276161-v6.log
    ```
 
 3. Abrir *Así aprenderás* en Catálogo Doramas, pulsar S1E1 y dejar la pantalla
    abierta hasta `S1E1 FIN`. Parar con Ctrl+C. Comprobar que el vídeo es el correcto.
-4. Revisar `item=276161`, `encontrado=true` e `inicio=loadLinks`.
+4. Revisar `item=276161`, `encontrado=true` y `fase=loadLinks` con `inicioMs`.
    El primer intento de extracción debe mostrar `margenMs=18000`. Los tiempos
    `searchLoadMs` y `loadLinksMs` se acumulan por proveedor entre candidatos.
    Los límites son 8000 ms y 18000 ms respectivamente, con 2500 ms por
@@ -51,3 +51,23 @@ el bucle interno del extractor ni confirmar qué embed produjo un enlace.
    El filtro de CatalogCore por sí solo no muestra esos eventos. Evitar compartir
    URL completas, cabeceras, tokens o payloads. Si aparece `cancelado` antes del
    plazo, comprobar si Prisma canceló la reproducción o el proveedor canceló su tarea.
+
+## Interpretación de las trazas
+
+Agrupar por `intento` y nombre entre corchetes. Cada llamada a `search`, `load`
+y `loadLinks` registra `inicioMs` y `finMs` en tiempo Unix, con `duracionMs`
+calculada mediante reloj monotónico. Si el proveedor bloquea un hilo, el cierre
+por timeout marca el instante en que el catálogo deja de esperar.
+
+Para comparar Kimera entre Doramas y Películas, revisar `query`, `modo`, `pagina`,
+`tipoObjetivo`, `score` y el tipo devuelto. El tipo objetivo se valida localmente.
+El SDK recibe el texto y, en la búsqueda paginada, el número de página.
+
+`claseP2P` identifica el enlace sin mostrar su URL. Los totales de `fin=`
+cuentan entregas por proveedor antes de deduplicar. `enlacesUnicos` cuenta los
+enlaces finales. Ningún enlace se descarta por su clasificación P2P.
+
+`indicio` señala texto de verificación en los datos de un enlace o excepción.
+Cuando aparezca una verificación, anotar la hora y compararla con las fases
+activas y el registro de Prisma. La coincidencia temporal por sí sola no identifica
+al responsable si hay varias llamadas en paralelo.

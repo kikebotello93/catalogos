@@ -1,6 +1,7 @@
 package com.catalogos.core
 
 import android.util.Log
+import com.catalogos.core.ProviderTrace.Companion.safe
 import com.lagradost.cloudstream3.AnimeLoadResponse
 import com.lagradost.cloudstream3.AnimeSearchResponse
 import com.lagradost.cloudstream3.DubStatus
@@ -52,6 +53,7 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
 
     private class Attempt(val api: MainAPI, val priority: Int, val label: String, val split: Boolean) {
         val count = AtomicInteger()
+        val trace = ProviderTrace(label)
         lateinit var job: Job
         @Volatile var timing = Timing(nowMs())
         @Volatile var stage = "busqueda"
@@ -114,9 +116,11 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
                 Log.d(TAG, "$episode consultaOriginal=$codes")
             }
         }
+        val session = System.nanoTime()
+        val request = "$episode catalogo=${payload.catalogId} id=${detail.id} tipoObjetivo=${detail.tvType} intento=$session"
         val pending = classifier.getAllowedProviders().filterNot { classifier.isSelfOrCatalogProvider(it) }
             .distinctBy { ProviderClassifier.providerKey(it) }
-            .map { Attempt(it, priority(it.name, detail.tvType), "[${it.name}] $episode", split) }
+            .map { Attempt(it, priority(it.name, detail.tvType), "[${it.name}] $request", split) }
             .sortedBy { it.priority }.toMutableSet()
         val events = Channel<Event>(Channel.UNLIMITED)
         // Un scraper puede bloquear un hilo sin cooperar con cancel(). El consumidor
@@ -132,8 +136,10 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
                 t.extracting -> " limite=loadLinks_${EXTRACTION_MS}ms"
                 else -> " limite=search+load_${SEARCH_LOAD_MS}ms"
             }
+            a.trace.closePending(status)
             Log.d(TAG, "${a.label} fin=$status fase=${a.stage} ms=${now - t.started} " +
-                "searchLoadMs=${t.discoveryMs(now)} loadLinksMs=${t.extractionMs(now)} enlaces=${a.count.get()}$reason")
+                "searchLoadMs=${t.discoveryMs(now)} loadLinksMs=${t.extractionMs(now)} enlaces=${a.count.get()} " +
+                "${a.trace.counts()}$reason")
         }
         val sent = mutableSetOf<String>()
         val subs = mutableSetOf<String>()
@@ -215,7 +221,7 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
         }
         currentCoroutineContext().ensureActive()
         flush(true)
-        Log.d(TAG, "$episode FIN ms=${elapsed()} enlacesUnicos=${sent.size}")
+        Log.d(TAG, "$episode FIN ms=${elapsed()} enlacesUnicos=${sent.size} intento=$session")
         return sent.isNotEmpty()
     }
 
@@ -249,7 +255,9 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
                 if (url.isEmpty() || !tried.add(url)) continue
                 try {
                     a.stage = "ficha"
-                    val loaded = a.api.load(url)
+                    val loaded = a.trace.trace("load", query, "candidato=${safe(r.name)}", {
+                        if (it == null) "estado=vacio" else "estado=ok tipo=${it.type}"
+                    }) { a.api.load(url) }
                     currentCoroutineContext().ensureActive()
                     if (loaded == null) {
                         Log.d(TAG, "${a.label} ficha_vacia")
@@ -271,21 +279,24 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
                     a.stage = "loadLinks"
                     a.switchPhase(true, events)
                     val t = a.timing
-                    Log.d(TAG, "${a.label} inicio=loadLinks searchLoadMs=${t.discoveryMs(t.since)} " +
-                        "margenMs=${t.deadline(a.split) - t.since} embeds=internos_del_proveedor")
                     val context = currentCoroutineContext()
-                    val returned = a.api.loadLinks(data, casting, { sub ->
-                        if (context.isActive) events.trySend(Event.Subtitle(sub))
-                    }, { link ->
-                        if (context.isActive && nowMs() < t.deadline(a.split) && link.url.isNotBlank()) {
-                            val (quality, inferred) = resolveQuality(link)
-                            if (inferred) link.quality = quality
-                            val index = a.count.incrementAndGet()
-                            Log.d(TAG, "${a.label} enlace=$index loadLinksMs=${t.extractionMs(nowMs())} rango=${linkRank(link)}")
-                            events.trySend(Event.Video(a, link))
-                        }
-                    })
-                    Log.d(TAG, "${a.label} loadLinks=$returned loadLinksMs=${t.extractionMs(nowMs())} enlaces=${a.count.get()}")
+                    val options = "casting=$casting searchLoadMs=${t.discoveryMs(t.since)} margenMs=${t.deadline(a.split) - t.since}"
+                    a.trace.trace("loadLinks", query, options, {
+                        "retorno=$it enlaces=${a.count.get()} ${a.trace.counts()}"
+                    }) {
+                        a.api.loadLinks(data, casting, { sub ->
+                            if (context.isActive) events.trySend(Event.Subtitle(sub))
+                        }, { link ->
+                            if (context.isActive && nowMs() < t.deadline(a.split) && link.url.isNotBlank()) {
+                                val (quality, inferred) = resolveQuality(link)
+                                if (inferred) link.quality = quality
+                                val index = a.count.incrementAndGet()
+                                events.trySend(Event.Video(a, link))
+                                Log.d(TAG, "${a.label} enlace=$index loadLinksMs=${t.extractionMs(nowMs())} " +
+                                    "rango=${linkRank(link)} ${a.trace.linkInfo(link)}")
+                            }
+                        })
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
@@ -303,17 +314,16 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
     private suspend fun search(a: Attempt, query: String): List<SearchResponse> {
         for (paged in listOf(true, false)) {
             currentCoroutineContext().ensureActive()
-            val mode = if (paged) "paginada" else "simple"
-            val start = nowMs()
+            val mode = if (paged) "paginada pagina=1" else "simple"
             try {
-                val result = withTimeoutOrNull(SEARCH_MS) {
-                    if (paged) a.api.search(query, 1)?.items.orEmpty() else a.api.search(query).orEmpty()
+                val result = a.trace.trace("search", query, "modo=$mode limiteMs=$SEARCH_MS", {
+                    if (it == null) "estado=timeout" else "resultados=${it.size}"
+                }) {
+                    withTimeoutOrNull(SEARCH_MS) {
+                        if (paged) a.api.search(query, 1)?.items.orEmpty() else a.api.search(query).orEmpty()
+                    }
                 }
-                if (result == null) {
-                    Log.d(TAG, "${a.label} buscado=${safe(query)} modo=$mode timeout_busqueda limiteMs=$SEARCH_MS")
-                    break
-                }
-                Log.d(TAG, "${a.label} buscado=${safe(query)} modo=$mode searchMs=${nowMs() - start} resultados=${result.size}")
+                if (result == null) break
                 if (result.isNotEmpty()) return result
             } catch (e: CancellationException) {
                 throw e
@@ -326,9 +336,6 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
         }
         return emptyList()
     }
-
-    private fun safe(text: String) = text.substringBefore('?').substringBefore("://")
-        .substringBefore('#').replace('\n', ' ').replace('\r', ' ').take(100)
 
     private fun matches(
         a: Attempt, query: String, targets: List<String>, detail: CatalogDetail,

@@ -12,6 +12,11 @@ import com.lagradost.cloudstream3.TvType
  */
 object DefaultCatalogProfiles {
 
+    private val generalProviders = listOf(
+        "Kimera", "FlixLatam", "GnulaHD", "CineHdPlus", "Cuevana",
+        "EntrePeliculasYSeries", "Pelispedia", "PelisPlusHD", "SeriesMetro"
+    )
+
     val ANIME = CatalogProfile(
         catalogId = "catalog_anime",
         displayName = "Catálogo Anime",
@@ -20,21 +25,7 @@ object DefaultCatalogProfiles {
         mainUrl = "https://anilist.co",
         sourceKind = CatalogSourceKind.ANILIST,
         providerSupportedTypes = setOf(TvType.Anime, TvType.AnimeMovie, TvType.OVA),
-        defaultAllowedTypes = setOf(TvType.Anime, TvType.AnimeMovie, TvType.OVA),
-        defaultAliases = listOf(
-            "MonoChinos",
-            "AnimeAV",
-            "AnimeAV1",
-            "Animejara",
-            "AnimeFLV",
-            "Jkanime",
-            "TioAnime",
-            "HenaoJara",
-            "AnimeFenix",
-            "LatAnime",
-            "VerAnime",
-            "AnimeBum"
-        ),
+        defaultAliases = listOf("AnimeAv1"),
         staticSections = listOf(
             CatalogSectionDef("En emisión / Temporada actual", "AIRING"),
             CatalogSectionDef("Tendencias", "TRENDING"),
@@ -56,18 +47,7 @@ object DefaultCatalogProfiles {
         mainUrl = "https://www.themoviedb.org",
         sourceKind = CatalogSourceKind.TMDB_TV_ASIAN,
         providerSupportedTypes = setOf(TvType.AsianDrama, TvType.TvSeries),
-        defaultAllowedTypes = setOf(TvType.AsianDrama),
-        defaultAliases = listOf(
-            "DoramasLatinoX",
-            "DoramasFlix",
-            "DoramasYT",
-            "DoramasMP4",
-            "EstrenosDoramas",
-            "Pandrama",
-            "DramasCool",
-            "KissAsian",
-            "Hitv"
-        ),
+        defaultAliases = generalProviders + listOf("DoramasLatinoX", "DoramasYT"),
         staticSections = listOf(
             CatalogSectionDef("Tendencias", "trending"),
             CatalogSectionDef("Populares", "popular"),
@@ -93,26 +73,7 @@ object DefaultCatalogProfiles {
         mainUrl = "https://www.themoviedb.org",
         sourceKind = CatalogSourceKind.TMDB_MOVIE,
         providerSupportedTypes = setOf(TvType.Movie),
-        defaultAllowedTypes = setOf(TvType.Movie),
-        excludeOnlyIfAllInTypes = setOf(
-            TvType.Anime,
-            TvType.AnimeMovie,
-            TvType.OVA,
-            TvType.AsianDrama,
-            TvType.NSFW
-        ),
-        defaultAliases = listOf(
-            "AllCalidad",
-            "Cinecalidad",
-            "CineHdPlus",
-            "Cuevana",
-            "PelisPlus",
-            "PelisFlix",
-            "Hackstore",
-            "Gnula",
-            "Pelispedia",
-            "PoseidonHD"
-        ),
+        defaultAliases = generalProviders,
         staticSections = listOf(
             CatalogSectionDef("Tendencias", "trending"),
             CatalogSectionDef("Populares", "popular"),
@@ -134,25 +95,7 @@ object DefaultCatalogProfiles {
         mainUrl = "https://www.themoviedb.org",
         sourceKind = CatalogSourceKind.TMDB_TV_GENERAL,
         providerSupportedTypes = setOf(TvType.TvSeries),
-        defaultAllowedTypes = setOf(TvType.TvSeries),
-        excludeOnlyIfAllInTypes = setOf(
-            TvType.Anime,
-            TvType.AnimeMovie,
-            TvType.OVA,
-            TvType.AsianDrama,
-            TvType.NSFW
-        ),
-        defaultAliases = listOf(
-            "AllCalidad",
-            "Cinecalidad",
-            "CineHdPlus",
-            "Cuevana",
-            "SeriesFlix",
-            "PelisPlus",
-            "Hackstore",
-            "SeriesMetro",
-            "SeriesLan"
-        ),
+        defaultAliases = generalProviders,
         staticSections = listOf(
             CatalogSectionDef("Tendencias", "trending"),
             CatalogSectionDef("Populares", "popular"),

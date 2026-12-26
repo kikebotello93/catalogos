@@ -167,7 +167,8 @@ open class BaseCatalogProvider(
                     profile = profile,
                     tmdbId = itemId,
                     apiKey = resolveTmdbKey(),
-                    preferredLang = storage.getTmdbLanguage(profile.defaultTmdbLanguage)
+                    preferredLang = storage.getTmdbLanguage(profile.defaultTmdbLanguage),
+                    enabledLanguages = storage.getEnabledLanguages(profile.defaultEnabledOriginalLanguages)
                 )
             }
         } ?: return null
@@ -353,7 +354,8 @@ open class BaseCatalogProvider(
                 profile = profile,
                 tmdbId = payload.itemId,
                 apiKey = resolveTmdbKey(),
-                preferredLang = storage.getTmdbLanguage(profile.defaultTmdbLanguage)
+                preferredLang = storage.getTmdbLanguage(profile.defaultTmdbLanguage),
+                enabledLanguages = storage.getEnabledLanguages(profile.defaultEnabledOriginalLanguages)
             )
         }
     }
