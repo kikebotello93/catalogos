@@ -18,6 +18,8 @@ import com.lagradost.cloudstream3.utils.Qualities
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
@@ -31,12 +33,42 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 class DelegationEngine(private val classifier: ProviderClassifier) {
-    private class Attempt(val api: MainAPI, val priority: Int, val label: String) {
-        val count = AtomicInteger()
-        @Volatile var stage = "busqueda"
+    // Un solo escritor (el proveedor). El recolector lee una instantánea incluso si
+    // el extractor bloquea su hilo y no responde a la cancelación de la corrutina.
+    private data class Timing(
+        val started: Long,
+        val extracting: Boolean = false,
+        val previousExtractionMs: Long = 0,
+        val since: Long = started
+    ) {
+        fun extractionMs(now: Long) = previousExtractionMs + if (extracting) now - since else 0L
+        fun discoveryMs(now: Long) = now - started - extractionMs(now)
+        fun deadline(split: Boolean): Long = when {
+            !split -> started + SEARCH_LOAD_MS
+            extracting -> since + EXTRACTION_MS - previousExtractionMs
+            else -> started + SEARCH_LOAD_MS + previousExtractionMs
+        }
     }
 
+    private class Attempt(val api: MainAPI, val priority: Int, val label: String, val split: Boolean) {
+        val count = AtomicInteger()
+        lateinit var job: Job
+        @Volatile var timing = Timing(nowMs())
+        @Volatile var stage = "busqueda"
+
+        fun switchPhase(extracting: Boolean, events: Channel<Event>) {
+            val now = nowMs()
+            val previous = timing
+            if (now >= previous.deadline(split)) throw PhaseTimeout()
+            timing = Timing(previous.started, extracting, previous.extractionMs(now), now)
+            if (split) events.trySend(Event.PhaseChanged)
+        }
+    }
+
+    private class PhaseTimeout : CancellationException("phase timeout")
+
     private sealed class Event {
+        object PhaseChanged : Event()
         class Video(val attempt: Attempt, val link: ExtractorLink) : Event()
         class Subtitle(val file: SubtitleFile) : Event()
         class Done(val attempt: Attempt, val status: String) : Event()
@@ -61,23 +93,47 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
         fallbackDetailLoader: suspend (PlaybackPayload) -> CatalogDetail?
     ): Boolean {
         // Incluso los payloads antiguos deben pasar por la validación actual.
-        val detail = withTimeoutOrNull(PROVIDER_MS) { fallbackDetailLoader(payload) } ?: return false
+        val detail = withTimeoutOrNull(SEARCH_LOAD_MS) { fallbackDetailLoader(payload) } ?: return false
+        val split = detail.tvType == TvType.AsianDrama
         val queries = TitleMatcher.buildSearchQueries(detail, maxQueries = 6)
         val targets = TitleMatcher.buildTargetTitles(detail)
         if (queries.isEmpty() || targets.isEmpty()) return false
         val episode = "S${payload.season}E${payload.episode}"
+        if (split) {
+            // Los proveedores reciben el String original. Estos puntos de código
+            // permiten verificarlo incluso si la consola interpreta mal Logcat.
+            queries.filter { TitleMatcher.isOnlyNonLatinScript(it) }.forEach { query ->
+                val codes = buildString {
+                    var i = 0
+                    while (i < query.length && i < 48) {
+                        val cp = query.codePointAt(i)
+                        append(" U+").append(cp.toString(16).uppercase(Locale.ROOT))
+                        i += Character.charCount(cp)
+                    }
+                }
+                Log.d(TAG, "$episode consultaOriginal=$codes")
+            }
+        }
         val pending = classifier.getAllowedProviders().filterNot { classifier.isSelfOrCatalogProvider(it) }
             .distinctBy { ProviderClassifier.providerKey(it) }
-            .map { Attempt(it, priority(it.name, detail.tvType), "[${it.name}] $episode") }
+            .map { Attempt(it, priority(it.name, detail.tvType), "[${it.name}] $episode", split) }
             .sortedBy { it.priority }.toMutableSet()
         val events = Channel<Event>(Channel.UNLIMITED)
         // Un scraper puede bloquear un hilo sin cooperar con cancel(). El consumidor
         // tiene su propio plazo y es el único que llama a CloudStream.
-        val workers = CoroutineScope(Dispatchers.IO)
-        val start = System.nanoTime()
-        fun elapsed() = (System.nanoTime() - start) / 1_000_000L
+        val workers = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val start = nowMs()
+        fun elapsed() = nowMs() - start
         fun report(a: Attempt, status: String) {
-            Log.d(TAG, "${a.label} fin=$status fase=${a.stage} ms=${elapsed()} enlaces=${a.count.get()}")
+            val t = a.timing
+            val now = nowMs()
+            val reason = if (status != "timeout") "" else when {
+                !split -> " limite=total_${SEARCH_LOAD_MS}ms"
+                t.extracting -> " limite=loadLinks_${EXTRACTION_MS}ms"
+                else -> " limite=search+load_${SEARCH_LOAD_MS}ms"
+            }
+            Log.d(TAG, "${a.label} fin=$status fase=${a.stage} ms=${now - t.started} " +
+                "searchLoadMs=${t.discoveryMs(now)} loadLinksMs=${t.extractionMs(now)} enlaces=${a.count.get()}$reason")
         }
         val sent = mutableSetOf<String>()
         val subs = mutableSetOf<String>()
@@ -94,19 +150,18 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
                 }
             }
         }
-        var deadline = PROVIDER_MS
+        var deadline = Long.MAX_VALUE
         var flushAt = Long.MAX_VALUE
         try {
             for (a in pending) {
-                workers.launch {
+                a.job = workers.launch {
                     var status = "ok"
                     try {
-                        val done = withTimeoutOrNull(PROVIDER_MS) {
-                            resolve(a, queries, targets, detail, payload, isCasting, events)
-                            true
-                        }
-                        if (done == null) status = "timeout"
+                        resolve(a, queries, targets, detail, payload, isCasting, events)
+                        if (nowMs() >= a.timing.deadline(split)) status = "timeout"
                         else if (a.count.get() == 0) status = "sin_enlaces"
+                    } catch (_: PhaseTimeout) {
+                        status = "timeout"
                     } catch (e: CancellationException) {
                         status = "cancelado"
                         throw e
@@ -121,27 +176,33 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
                 currentCoroutineContext().ensureActive()
                 val now = elapsed()
                 if (now >= deadline) break
+                // El límite pertenece a cada proveedor. Un extractor activo no
+                // consume el presupuesto de búsqueda de otro ni el de su próxima ficha.
+                for (a in pending.filter { nowMs() >= it.timing.deadline(split) }) {
+                    pending.remove(a)
+                    a.job.cancel()
+                    report(a, "timeout")
+                }
+                if (pending.isEmpty()) break
                 if (now >= flushAt) {
                     flush(false)
                     flushAt = Long.MAX_VALUE
                 }
+                val nextExpiry = pending.minOf { it.timing.deadline(split) } - start
                 val event = select<Event?> {
                     events.onReceive { it }
-                    onTimeout(minOf(deadline, flushAt) - now) { null }
+                    onTimeout(minOf(deadline, flushAt, nextExpiry) - elapsed()) { null }
                 } ?: continue
                 when (event) {
+                    Event.PhaseChanged -> continue
                     is Event.Done -> {
-                        pending.remove(event.attempt)
-                        report(event.attempt, event.status)
+                        if (pending.remove(event.attempt)) report(event.attempt, event.status)
                     }
                     is Event.Subtitle -> if (subs.add(event.file.url.trim())) subtitleCallback(event.file)
                     is Event.Video -> {
                         batch.add(event)
                         if (linkRank(event.link) < 2) {
-                            val grace = if (event.attempt.priority > 0 && pending.any { it.priority == 0 }) {
-                                PREFERRED_GRACE_MS
-                            } else GRACE_MS
-                            deadline = minOf(deadline, elapsed() + grace)
+                            if (!split) deadline = minOf(deadline, elapsed() + GRACE_MS)
                             flushAt = minOf(flushAt, elapsed() + BATCH_MS)
                         }
                     }
@@ -150,7 +211,7 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
         } finally {
             events.cancel()
             workers.cancel()
-            for (a in pending) report(a, if (elapsed() >= PROVIDER_MS) "timeout" else "cancelado")
+            for (a in pending) report(a, "cancelado")
         }
         currentCoroutineContext().ensureActive()
         flush(true)
@@ -208,24 +269,32 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
                         continue
                     }
                     a.stage = "loadLinks"
+                    a.switchPhase(true, events)
+                    val t = a.timing
+                    Log.d(TAG, "${a.label} inicio=loadLinks searchLoadMs=${t.discoveryMs(t.since)} " +
+                        "margenMs=${t.deadline(a.split) - t.since} embeds=internos_del_proveedor")
                     val context = currentCoroutineContext()
                     val returned = a.api.loadLinks(data, casting, { sub ->
                         if (context.isActive) events.trySend(Event.Subtitle(sub))
                     }, { link ->
-                        if (context.isActive && link.url.isNotBlank()) {
+                        if (context.isActive && nowMs() < t.deadline(a.split) && link.url.isNotBlank()) {
                             val (quality, inferred) = resolveQuality(link)
                             if (inferred) link.quality = quality
-                            a.count.incrementAndGet()
+                            val index = a.count.incrementAndGet()
+                            Log.d(TAG, "${a.label} enlace=$index loadLinksMs=${t.extractionMs(nowMs())} rango=${linkRank(link)}")
                             events.trySend(Event.Video(a, link))
                         }
                     })
-                    Log.d(TAG, "${a.label} loadLinks=$returned enlaces=${a.count.get()}")
+                    Log.d(TAG, "${a.label} loadLinks=$returned loadLinksMs=${t.extractionMs(nowMs())} enlaces=${a.count.get()}")
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    Log.w(TAG, "${a.label} ${a.stage} error=${e.javaClass.simpleName}")
+                    val reason = if (e.message == "Failed to decrypt with all IVs") " descifrado_fallido" else ""
+                    Log.w(TAG, "${a.label} fase=${a.stage} error=${e.javaClass.simpleName}$reason")
                 }
+                currentCoroutineContext().ensureActive()
                 if (a.count.get() > 0) return
+                if (a.timing.extracting) a.switchPhase(false, events)
                 a.stage = "busqueda"
             }
         }
@@ -233,17 +302,24 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
 
     private suspend fun search(a: Attempt, query: String): List<SearchResponse> {
         for (paged in listOf(true, false)) {
+            currentCoroutineContext().ensureActive()
+            val mode = if (paged) "paginada" else "simple"
+            val start = nowMs()
             try {
                 val result = withTimeoutOrNull(SEARCH_MS) {
                     if (paged) a.api.search(query, 1)?.items.orEmpty() else a.api.search(query).orEmpty()
                 }
                 if (result == null) {
-                    Log.d(TAG, "${a.label} buscado=${safe(query)} -> timeout_busqueda")
+                    Log.d(TAG, "${a.label} buscado=${safe(query)} modo=$mode timeout_busqueda limiteMs=$SEARCH_MS")
                     break
                 }
+                Log.d(TAG, "${a.label} buscado=${safe(query)} modo=$mode searchMs=${nowMs() - start} resultados=${result.size}")
                 if (result.isNotEmpty()) return result
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: NotImplementedError) {
+                // Solo falla esta sobrecarga. Continuar con la otra o el siguiente título.
+                Log.d(TAG, "${a.label} buscado=${safe(query)} modo=$mode omitido=NotImplementedError")
             } catch (e: Throwable) {
                 Log.w(TAG, "${a.label} buscado=${safe(query)} -> error=${e.javaClass.simpleName}")
             }
@@ -369,10 +445,11 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
 
     companion object {
         private const val TAG = BaseCatalogProvider.TAG
-        private const val PROVIDER_MS = 8_000L
+        private fun nowMs() = System.nanoTime() / 1_000_000L
+        private const val SEARCH_LOAD_MS = 8_000L
+        private const val EXTRACTION_MS = 18_000L
         private const val SEARCH_MS = 2_500L
         private const val GRACE_MS = 2_500L
-        private const val PREFERRED_GRACE_MS = 4_000L
         private const val BATCH_MS = 250L
         private val QUALITY_2160_REGEX = Regex("""(?:^|[^a-z0-9])(?:2160p?|4k|uhd)(?:[^a-z0-9]|$)""")
         private val QUALITY_1440_REGEX = Regex("""(?:^|[^a-z0-9])(?:1440p?|2k|qhd)(?:[^a-z0-9]|$)""")
