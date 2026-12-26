@@ -24,33 +24,42 @@ el bucle interno del extractor ni confirmar qué embed produjo un enlace.
 
 ## Comprobación en el móvil
 
-1. Instalar CatalogoDoramas v6 y reiniciar Prisma. Permitir DoramasLatinoX,
-   DoramasYT, FlixLatam y Kimera en el catálogo.
+1. Instalar CatalogoDoramas v7 y reiniciar Prisma. Conservar la selección manual
+   de fuentes. Revisar las líneas `Externo excluido` para identificar los bloqueos.
 2. Iniciar la captura desde PowerShell con el móvil conectado por ADB.
    El comando usa la página de códigos UTF-8 de la consola.
 
    ```powershell
    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
    adb logcat -v threadtime -T 1 "CatalogCore:D" "*:S" |
-       Tee-Object -FilePath .\doramas-276161-v6.log
+       Tee-Object -FilePath .\doramas-v7.log
    ```
 
 3. Abrir *Así aprenderás* en Catálogo Doramas, pulsar S1E1 y dejar la pantalla
    abierta hasta `S1E1 FIN`. Parar con Ctrl+C. Comprobar que el vídeo es el correcto.
 4. Revisar `item=276161`, `encontrado=true` y `fase=loadLinks` con `inicioMs`.
-   El primer intento de extracción debe mostrar `margenMs=18000`. Los tiempos
+   El primer intento de extracción debe mostrar `margenMs=10000`. Los tiempos
    `searchLoadMs` y `loadLinksMs` se acumulan por proveedor entre candidatos.
-   Los límites son 8000 ms y 18000 ms respectivamente, con 2500 ms por
+   Los límites son 8000 ms y 10000 ms respectivamente, con 2500 ms por
    sobrecarga de búsqueda. Los proveedores trabajan en paralelo.
 5. Revisar `enlace=`, `emitido`, `fin=`, `limite=` y `enlacesUnicos=`.
-   El primer enlace limpio se entrega por lotes de 250 ms sin acortar el plazo
-   de otros extractores. La consulta coreana 참교육 debe mostrar
-   `U+CC38 U+AD50 U+C721`. Kimera puede omitir una sobrecarga sin afectar al resto.
+   El primer enlace limpio se entrega en lotes de 250 ms e inicia una gracia
+   máxima de 2500 ms para los demás proveedores. Si todos terminan antes, se
+   cierra inmediatamente. Las fuentes en español omiten consultas no latinas.
 6. Para identificar embeds, correlacionar por hora con los logs propios de cada
    extensión en Logcat de Android Studio, filtrando por `package:com.prisma.stream`.
    El filtro de CatalogCore por sí solo no muestra esos eventos. Evitar compartir
    URL completas, cabeceras, tokens o payloads. Si aparece `cancelado` antes del
    plazo, comprobar si Prisma canceló la reproducción o el proveedor canceló su tarea.
+
+## De nueve a seis · TMDB TV 310209 · S1E5
+
+Filtrar por `id=310209` y `S1E5`. Si Cuevana devuelve un título exacto como
+película, buscar `verificar_tipo=load`. Una ficha Movie debe producir
+`descartado=tipo`. Una ficha de serie debe superar además la comprobación del
+episodio. Para Kimera, tras un `NotImplementedError` de la búsqueda simple,
+las siguientes consultas deben indicar `omitido=no_implementado_sesion`.
+Comparar `emitido orden=1`, `graciaMs=2500` y `S1E5 FIN` mediante `intento`.
 
 ## Interpretación de las trazas
 

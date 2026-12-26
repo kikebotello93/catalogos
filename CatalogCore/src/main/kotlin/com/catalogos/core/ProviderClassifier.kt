@@ -85,6 +85,11 @@ class ProviderClassifier(
             "${it.provider.name}(${it.effectiveReason})"
         }
         Log.d(TAG, "[${profile.catalogId}] Proveedores permitidos (${classified.count { it.allowed }}/${classified.size}): $allowedNames")
+        for (item in classified) {
+            if (item.allowed) continue
+            val reason = if (item.effectiveReason == MatchReason.USER_DENIED) "bloqueado_manualmente" else "fuera_de_lista"
+            Log.d(TAG, "[${profile.catalogId}] Externo excluido: ${item.provider.name} razón=$reason (${item.effectiveReason})")
+        }
         return classified
     }
 

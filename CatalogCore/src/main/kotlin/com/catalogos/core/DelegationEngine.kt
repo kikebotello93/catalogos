@@ -31,9 +31,13 @@ import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 class DelegationEngine(private val classifier: ProviderClassifier) {
+    // La instancia vive durante la sesión del catálogo. No persistir capacidades en ajustes.
+    private val simpleUnsupported = ConcurrentHashMap<String, Boolean>()
+
     // Un solo escritor (el proveedor). El recolector lee una instantánea incluso si
     // el extractor bloquea su hilo y no responde a la cancelación de la corrutina.
     private data class Timing(
@@ -101,21 +105,6 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
         val targets = TitleMatcher.buildTargetTitles(detail)
         if (queries.isEmpty() || targets.isEmpty()) return false
         val episode = "S${payload.season}E${payload.episode}"
-        if (split) {
-            // Los proveedores reciben el String original. Estos puntos de código
-            // permiten verificarlo incluso si la consola interpreta mal Logcat.
-            queries.filter { TitleMatcher.isOnlyNonLatinScript(it) }.forEach { query ->
-                val codes = buildString {
-                    var i = 0
-                    while (i < query.length && i < 48) {
-                        val cp = query.codePointAt(i)
-                        append(" U+").append(cp.toString(16).uppercase(Locale.ROOT))
-                        i += Character.charCount(cp)
-                    }
-                }
-                Log.d(TAG, "$episode consultaOriginal=$codes")
-            }
-        }
         val session = System.nanoTime()
         val request = "$episode catalogo=${payload.catalogId} id=${detail.id} tipoObjetivo=${detail.tvType} intento=$session"
         val pending = classifier.getAllowedProviders().filterNot { classifier.isSelfOrCatalogProvider(it) }
@@ -144,6 +133,7 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
         val sent = mutableSetOf<String>()
         val subs = mutableSetOf<String>()
         val batch = mutableListOf<Event.Video>()
+        var deadline = Long.MAX_VALUE
         fun flush(includeBackups: Boolean) {
             val ready = batch.filter { includeBackups || linkRank(it.link) < 2 }
                 .sortedWith(compareBy<Event.Video> { linkRank(it.link) }
@@ -153,10 +143,13 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
                 if (sent.add(video.link.url.trim())) {
                     Log.d(TAG, "${video.attempt.label} emitido orden=${sent.size} rango=${linkRank(video.link)} ms=${elapsed()}")
                     callback(video.link)
+                    if (split && sent.size == 1 && !includeBackups) {
+                        deadline = elapsed() + GRACE_MS
+                        Log.d(TAG, "${video.attempt.label} graciaMs=$GRACE_MS cierreMs=$deadline")
+                    }
                 }
             }
         }
-        var deadline = Long.MAX_VALUE
         var flushAt = Long.MAX_VALUE
         try {
             for (a in pending) {
@@ -181,7 +174,10 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
             while (pending.isNotEmpty()) {
                 currentCoroutineContext().ensureActive()
                 val now = elapsed()
-                if (now >= deadline) break
+                if (now >= deadline) {
+                    Log.d(TAG, "$request cierre=gracia ms=$now pendientes=${pending.size}")
+                    break
+                }
                 // El límite pertenece a cada proveedor. Un extractor activo no
                 // consume el presupuesto de búsqueda de otro ni el de su próxima ficha.
                 for (a in pending.filter { nowMs() >= it.timing.deadline(split) }) {
@@ -236,8 +232,27 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
         payload: PlaybackPayload, casting: Boolean, events: Channel<Event>
     ) {
         val tried = mutableSetOf<String>()
+        val language = a.api.lang.trim().lowercase(Locale.ROOT).substringBefore('-').substringBefore('_')
+        val latinOnly = language in LATIN_PROVIDER_LANGUAGES
         for (query in queries) {
             currentCoroutineContext().ensureActive()
+            if (TitleMatcher.isOnlyNonLatinScript(query)) {
+                if (latinOnly) {
+                    Log.d(TAG, "${a.label} fase=search omitido=escritura_no_latina lang=$language")
+                    continue
+                }
+                if (a.split) {
+                    val codes = buildString {
+                        var i = 0
+                        while (i < query.length && i < 48) {
+                            val cp = query.codePointAt(i)
+                            append(" U+").append(cp.toString(16).uppercase(Locale.ROOT))
+                            i += Character.charCount(cp)
+                        }
+                    }
+                    Log.d(TAG, "${a.label} consultaOriginal=$codes")
+                }
+            }
             a.stage = "busqueda"
             val results = search(a, query)
             if (results.isEmpty()) Log.d(TAG, "${a.label} buscado=${safe(query)} -> sin_resultados")
@@ -312,8 +327,13 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
     }
 
     private suspend fun search(a: Attempt, query: String): List<SearchResponse> {
+        val key = ProviderClassifier.providerKey(a.api)
         for (paged in listOf(true, false)) {
             currentCoroutineContext().ensureActive()
+            if (!paged && simpleUnsupported.containsKey(key)) {
+                Log.d(TAG, "${a.label} buscado=${safe(query)} modo=simple omitido=no_implementado_sesion")
+                continue
+            }
             val mode = if (paged) "paginada pagina=1" else "simple"
             try {
                 val result = a.trace.trace("search", query, "modo=$mode limiteMs=$SEARCH_MS", {
@@ -328,7 +348,7 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: NotImplementedError) {
-                // Solo falla esta sobrecarga. Continuar con la otra o el siguiente título.
+                if (!paged) simpleUnsupported[key] = true
                 Log.d(TAG, "${a.label} buscado=${safe(query)} modo=$mode omitido=NotImplementedError")
             } catch (e: Throwable) {
                 Log.w(TAG, "${a.label} buscado=${safe(query)} -> error=${e.javaClass.simpleName}")
@@ -353,16 +373,21 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
                 type == TvType.Anime || type == TvType.OVA || type == TvType.TvSeries
             else -> type == TvType.TvSeries || type == TvType.AsianDrama
         }
+        val verifyType = !compatible && a.stage == "busqueda" && score == 1.0
         val reason = TitleMatcher.junkReason(name) ?: when {
             score < 1.0 -> "titulo"
-            !compatible -> "tipo"
+            !compatible && !verifyType -> "tipo"
             detail.year != null && listOfNotNull(actualYear, embeddedYear).any {
                 kotlin.math.abs(detail.year - it) > 1
             } -> "año"
             else -> null
         }
-        Log.d(TAG, "${a.label} ${a.stage} buscado=${safe(query)} -> ${safe(name)} score=$score tipo=$type año=$actualYear " +
-            (reason?.let { "descartado=$it" } ?: "aceptado"))
+        val result = when {
+            reason != null -> "descartado=$reason"
+            verifyType -> "verificar_tipo=load"
+            else -> "aceptado"
+        }
+        Log.d(TAG, "${a.label} ${a.stage} buscado=${safe(query)} -> ${safe(name)} score=$score tipo=$type año=$actualYear $result")
         return reason == null
     }
 
@@ -454,7 +479,8 @@ class DelegationEngine(private val classifier: ProviderClassifier) {
         private const val TAG = BaseCatalogProvider.TAG
         private fun nowMs() = System.nanoTime() / 1_000_000L
         private const val SEARCH_LOAD_MS = 8_000L
-        private const val EXTRACTION_MS = 18_000L
+        private const val EXTRACTION_MS = 10_000L
+        private val LATIN_PROVIDER_LANGUAGES = setOf("es", "spa", "lat", "latino", "español")
         private const val SEARCH_MS = 2_500L
         private const val GRACE_MS = 2_500L
         private const val BATCH_MS = 250L

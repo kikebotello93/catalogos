@@ -76,15 +76,16 @@ object TitleMatcher {
     }
 
     fun isOnlyNonLatinScript(input: String): Boolean {
-        var asian = false
+        var hasLetter = false
         var i = 0
         while (i < input.length) {
             val cp = input.codePointAt(i)
             i += Character.charCount(cp)
+            if (!Character.isLetter(cp)) continue
             if (isLatinLetter(cp)) return false
-            if (isAsianScriptCodePoint(cp)) asian = true
+            hasLetter = true
         }
-        return asian
+        return hasLetter
     }
 
     private fun isLatinLetter(cp: Int): Boolean {
@@ -92,21 +93,6 @@ object TitleMatcher {
             (cp in 0x0061..0x007A) ||    // a-z
             (cp in 0x00C0..0x00FF) ||    // Latin-1 Supplement
             (cp in 0x0100..0x024F)       // Latin Extended-A/B
-    }
-
-    private fun isAsianScriptCodePoint(cp: Int): Boolean {
-        return (cp in 0xAC00..0xD7AF) || // Hangul Syllables
-            (cp in 0x1100..0x11FF) ||    // Hangul Jamo
-            (cp in 0x3130..0x318F) ||    // Hangul Compatibility Jamo
-            (cp in 0xA960..0xA97F) ||    // Hangul Jamo Extended-A
-            (cp in 0xD7B0..0xD7FF) ||    // Hangul Jamo Extended-B
-            (cp in 0x3040..0x309F) ||    // Hiragana
-            (cp in 0x30A0..0x30FF) ||    // Katakana
-            (cp in 0x31F0..0x31FF) ||    // Katakana Phonetic Extensions
-            (cp in 0x3400..0x4DBF) ||    // CJK Unified Ideographs Extension A
-            (cp in 0x4E00..0x9FFF) ||    // CJK Unified Ideographs
-            (cp in 0xF900..0xFAFF) ||    // CJK Compatibility Ideographs
-            (cp in 0x0E00..0x0E7F)       // Thai
     }
 
     fun buildSearchQueries(detail: CatalogDetail, maxQueries: Int = 5): List<String> =
